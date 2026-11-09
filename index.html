@@ -103,6 +103,11 @@
     .topbar { display: flex; gap: 6px; margin-bottom: 6px; }
     .topbar .btn { flex: 1; margin-bottom: 0; padding: 7px 6px; }
     .btn.danger { color: var(--danger); border-color: var(--danger); opacity: .9; }
+    /* 启动恢复条：只在检测到上次会话存档时出现，绝不自动覆盖当前演示场景 */
+    .restore { display: none; margin: 0 0 10px; padding: 9px 10px; border: 1px solid var(--accent);
+      border-radius: 7px; background: var(--hoverbg); font-size: 12px; color: var(--ink); }
+    .restore .rs-note { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin-bottom: 7px; }
+    .restore .btn { width: auto; display: inline-block; margin: 0 6px 0 0; padding: 5px 10px; font-size: 12px; }
     #props { border-top: 1px dashed var(--line); margin-top: 6px; padding-top: 8px; }
     .ptitle { font-weight: 700; font-size: 14px; margin-bottom: 8px; color: var(--accent); display: flex; align-items: center; gap: 6px; }
     .ptitle .tag { font-size: 10.5px; color: var(--muted); font-weight: 500; border: 1px solid var(--line); padding: 1px 6px; border-radius: 999px; }
@@ -212,6 +217,11 @@
       <div class="row"><label>显示网格</label><input id="showGrid" type="checkbox" checked></div>
 
       <h3>场景</h3>
+      <div class="restore" id="restoreBar">
+        <div class="rs-note" id="restoreNote"></div>
+        <button class="btn" id="restoreYes" type="button">恢复上次场景</button>
+        <button class="btn" id="restoreNo" type="button">重新开始</button>
+      </div>
       <button class="btn" id="copyBtn">复制选中 (Ctrl+D)</button>
       <button class="btn" id="demoBtn">载入演示场景</button>
       <a class="btn" id="manualBtn" href="使用说明.html" target="_blank" rel="noopener"

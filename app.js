@@ -474,6 +474,7 @@
       history.idx = history.stack.length - 1;
     }
     updateHistoryButtons();
+    scheduleAutosave();       // 节流 1s 落盘；启动阶段 autosaveReady=false，不会覆盖上次存档
   }
 
   function applySnapshot(json) {
@@ -481,6 +482,7 @@
     state.selection = []; state.selected = null; state.hover = null;
     state.drag = null; state.box = null; state.pending = null;
     renderProps(); render();
+    scheduleAutosave();       // 撤销/重做也要写盘，否则刷新后回到撤销前的场景
   }
 
   function undo() {
@@ -3018,7 +3020,8 @@
     }
 
     const st = document.getElementById('stat');
-    if (st) st.textContent = `光线数: ${lastResult.rayCount}  元件: ${state.objects.length}  缩放: ${state.cam.scale.toFixed(2)}×`;
+    if (st) st.textContent = `光线数: ${lastResult.rayCount}  元件: ${state.objects.length}  缩放: ${state.cam.scale.toFixed(2)}×`
+      + (autosaveNote ? `  · ${autosaveNote}` : '');
     updateHint();
   }
 
@@ -3689,10 +3692,147 @@
     if (copyBtn) copyBtn.onclick = () => duplicateSelection();
     document.getElementById('resetView').onclick = () => { state.cam = { x: -50, y: 0, scale: 1 }; render(); };
     document.getElementById('saveBtn').onclick = saveScene;
+    const ry = document.getElementById('restoreYes');
+    if (ry) ry.onclick = acceptRestore;
+    const rn = document.getElementById('restoreNo');
+    if (rn) rn.onclick = discardRestore;
     document.getElementById('loadBtn').onclick = () => document.getElementById('fileInput').click();
     document.getElementById('fileInput').onchange = loadScene;
     document.getElementById('pngBtn').onclick = exportPNG;
     document.getElementById('demoBtn').onclick = loadDemo;
+  }
+
+  /* ============================ 自动保存 / 启动恢复 ============================
+     每次 pushHistory（以及撤销/重做）之后 1s 节流把场景写进 localStorage；
+     启动时若发现上次会话的存档，只给一行「恢复上次场景 / 重新开始」，**绝不自动覆盖**。
+     用户没做出选择前暂停自动保存 —— 否则启动时的演示场景会在 1s 后把存档冲掉。
+     file:// 或隐私模式下 localStorage 可能整个不可用，所有访问都必须能安全失败。 */
+  const AUTOSAVE_KEY = 'ray-optics.autosave.v1';
+  let autosaveReady = false;    // 启动基线的 pushHistory 不写盘
+  let autosaveTimer = null;
+  let autosaveNote = '';        // 存储不可用/超配额时显示在状态栏
+  let pendingRestore = null;    // 非 null 期间暂停自动保存
+
+  function localStore() {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
+    } catch (e) { /* 隐私模式 / file:// 受限：访问 window.localStorage 本身就会抛 */ }
+    return null;
+  }
+
+  // 比较场景是否就是当前演示场景：按键排序后再序列化，避免字段顺序差异造成误判
+  function sceneKey(objects) {
+    return JSON.stringify((objects || []).map((o) => {
+      const d = JSON.parse(JSON.stringify(o)), out = {};
+      for (const k of Object.keys(d).sort()) out[k] = d[k];
+      return out;
+    }));
+  }
+
+  function readAutosave() {
+    const ls = localStore();
+    if (!ls) return null;
+    try {
+      const raw = ls.getItem(AUTOSAVE_KEY);
+      if (!raw) return null;
+      const env = JSON.parse(raw);
+      const data = typeof env.scene === 'string' ? JSON.parse(env.scene) : env.scene;
+      if (!data || !Array.isArray(data.objects)) return null;
+      return { data, savedAt: Number(env.savedAt) || 0 };
+    } catch (e) { return null; }   // 存档损坏 / 版本不认识：当作没有，不打断启动
+  }
+
+  function writeAutosave() {
+    if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+    const ls = localStore();
+    if (!ls) { autosaveNote = '自动保存不可用'; return false; }
+    try {
+      // 场景 JSON 里含公式字符串，纯数据；参数曲线顶点多时可能顶到 5MB 配额
+      ls.setItem(AUTOSAVE_KEY, JSON.stringify({ v: 1, savedAt: Date.now(), scene: serialize() }));
+      autosaveNote = '';
+      return true;
+    } catch (e) {
+      autosaveNote = '自动保存不可用（请手动保存 JSON）';
+      return false;
+    }
+  }
+
+  function scheduleAutosave() {
+    if (!autosaveReady || pendingRestore || !localStore()) return;
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = null;
+      if (!pendingRestore) writeAutosave();
+    }, 1000);
+  }
+
+  function flushAutosave() {
+    if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+    if (!autosaveReady || pendingRestore) return false;
+    return writeAutosave();
+  }
+
+  function hideRestoreBar() {
+    const bar = document.getElementById('restoreBar');
+    if (bar) bar.style.display = 'none';
+  }
+  function showRestoreBar(saved) {
+    const bar = document.getElementById('restoreBar');
+    if (!bar) return;
+    const note = document.getElementById('restoreNote');
+    let when = '上次会话';
+    try {
+      if (saved.savedAt) when = new Date(saved.savedAt).toLocaleString('zh-CN', { hour12: false });
+    } catch (e) { /* 某些运行时没有完整 Intl，退回相对说法 */ }
+    if (note) note.textContent = `检测到上次的场景（${(saved.data.objects || []).length} 个元件，保存于 ${when}）。当前是演示场景，未自动覆盖。`;
+    bar.style.display = 'block';
+  }
+
+  // 启动流程末尾调用一次；测试也可以通过 __rayApp.autosave.checkStartup() 复现
+  function checkAutosaveOnStartup() {
+    const saved = readAutosave();
+    if (!saved) { hideRestoreBar(); return false; }
+    if (sceneKey(saved.data.objects) === sceneKey(state.objects)) {
+      pendingRestore = null; hideRestoreBar(); return false;   // 存档就是演示场景，不打扰
+    }
+    pendingRestore = saved;
+    showRestoreBar(saved);
+    return true;
+  }
+
+  function acceptRestore() {
+    if (!pendingRestore) return false;
+    const data = pendingRestore.data;
+    try {
+      state.objects = (data.objects || []).map(o => rehydrate(o)).filter(Boolean);
+      if (data.settings) Object.assign(state.settings, data.settings);
+      if (data.cam) state.cam = data.cam;
+      state.hover = null; state.selection = []; state.selected = null;
+      state.pending = null; state.drag = null; state.box = null;
+      // 撤销栈不跨会话：恢复出来的这一帧就是新基线，否则 Ctrl+Z 会退回上个会话的演示场景
+      history.stack = []; history.idx = -1; history.key = null;
+      pendingRestore = null;
+      hideRestoreBar();
+      applyTheme(state.settings.theme || 'dark', { render: false });
+      syncGlobals(); renderProps();
+      pushHistory();
+      render();
+      writeAutosave();     // 立刻落盘，避免什么都没改就刷新时又弹一次
+      return true;
+    } catch (e) {
+      if (typeof alert === 'function') alert('恢复失败: ' + e.message);
+      discardRestore();
+      return false;
+    }
+  }
+
+  function discardRestore() {
+    const ls = localStore();
+    if (ls) { try { ls.removeItem(AUTOSAVE_KEY); } catch (e) { /* 只读存储 */ } }
+    pendingRestore = null;
+    hideRestoreBar();
+    return true;
   }
 
   function serialize() {
@@ -3777,6 +3917,11 @@
       uniqueName, rehydrate, applyNumInput, CATS, SCHEMA, SEG_TYPES,
       setViewMode, ensureObserver, syncViewControls, imagePoints, applyObserverInput, syncGlobals,
       activeDensity, setActiveDensity, fmtCutoff, cutoffHint, updateCutoffNote, updateBudgetNote,
+      autosave: {
+        key: AUTOSAVE_KEY, read: readAutosave, write: writeAutosave, flush: flushAutosave,
+        checkStartup: checkAutosaveOnStartup, restore: acceptRestore, discard: discardRestore,
+        status: () => autosaveNote || 'ok', pending: () => !!pendingRestore,
+      },
       applyTheme, setCorrectBrightness, setColorMode, syncColorControls,
       effectiveColorMode, rayRelCorrect, toneMapLightLayer, THEMES, lightLayerInfo,
       // 绘制形态（测试用：直接调单个元件的绘制分支）
@@ -3796,9 +3941,11 @@
   syncGlobals();
   setTool('select');
   loadDemo();
-  // 以演示场景作为撤销基线
+  // 以演示场景作为撤销基线；这一步不写盘，防止把上次会话的存档冲掉
   history.stack = []; history.idx = -1; history.key = null;
   pushHistory();
+  autosaveReady = true;
+  checkAutosaveOnStartup();
   window.addEventListener('resize', resize);
   if (typeof ResizeObserver !== 'undefined' && canvas.parentElement) {
     // 预览面板/窗口尺寸变化时自动重排画布（避免初始 0 高度导致画面错位）

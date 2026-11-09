@@ -129,6 +129,7 @@ const byId = {};
 for (const id of ['hint', 'stat', 'props', 'tools', 'rayDensity', 'rdv', 'simColors', 'defWave', 'dwv',
   'cutoff', 'cov', 'covNote', 'budgetNote', 'showGrid', 'clearBtn', 'undoBtn', 'redoBtn', 'copyBtn', 'resetView',
   'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn',
+  'restoreBar', 'restoreNote', 'restoreYes', 'restoreNo',
   'viewMode', 'obsBox', 'obsX', 'obsY', 'obsR', 'emit3d', 'emit3dRow',
   'themeSel', 'correctBrightness', 'colorMode', 'colorModeRow', 'polColor', 'polLegendRow']) {
   byId[id] = new MockEl('div');
@@ -153,17 +154,33 @@ const document = {
   body: new MockEl('body'),
 };
 
+/* 内存版 localStorage：可切换 _fail 模拟配额耗尽 / 隐私模式 */
+function makeStorage() {
+  const m = new Map();
+  return {
+    _m: m, _fail: false,
+    getItem(k) { return m.has(String(k)) ? m.get(String(k)) : null; },
+    setItem(k, v) { if (this._fail) throw new Error('QuotaExceededError'); m.set(String(k), String(v)); },
+    removeItem(k) { m.delete(String(k)); },
+    clear() { m.clear(); },
+    key(i) { const ks = Array.from(m.keys()); return i < ks.length ? ks[i] : null; },
+    get length() { return m.size; },
+  };
+}
+const storage = makeStorage();
+
 const winListeners = {};
 const windowObj = {
   devicePixelRatio: 1,
   innerWidth: 1400, innerHeight: 800,
+  localStorage: storage,
   addEventListener: (t, fn) => { (winListeners[t] = winListeners[t] || []).push(fn); },
   removeEventListener: noop,
   requestAnimationFrame: (f) => setTimeout(f, 0),
 };
 
 const sandbox = {
-  document, window: windowObj, console,
+  document, window: windowObj, localStorage: storage, console,
   requestAnimationFrame: windowObj.requestAnimationFrame,
   setTimeout, clearTimeout, Math, JSON, Date, Number, parseFloat, parseInt, isFinite, isNaN,
   alert: (m) => console.log('[alert]', m),
@@ -2315,6 +2332,94 @@ function panelButton(text) {
     el.style.display === 'block' && /17 条/.test(el.textContent) && /500 条/.test(el.textContent), el.textContent);
   app.updateBudgetNote({ truncated: 0, budget: 500 });
   check('预算提示: truncated=0 时不残留上一条告警', el.style.display === 'none');
+}
+
+/* 24. 自动保存（localStorage 节流）与启动恢复 */
+{
+  const A = app.autosave;
+  const bar = byId['restoreBar'];
+  const rawSaved = () => storage.getItem(A.key);
+  const readScene = () => JSON.parse(JSON.parse(rawSaved()).scene);
+
+  A.discard();
+  check('自动保存: 启动时没有存档，不弹恢复条',
+    rawSaved() === null && bar.style.display === 'none' && A.pending() === false);
+
+  // 重置撤销栈，让「撤销后存档回退」这条断言不受前面几十组测试影响
+  app.history.stack = []; app.history.idx = -1; app.history.key = null;
+  app.pushHistory();
+  A.flush();
+  const base = st.objects.length;
+
+  const probe = app.TYPES.mirror.create({ p1: { x: 30, y: -50 }, p2: { x: 30, y: 50 } });
+  probe.name = 'AUTOSAVE-PROBE';
+  const rawBeforeAdd = rawSaved();
+  st.objects.push(probe);
+  app.pushHistory();
+  check('自动保存: pushHistory 只排节流任务，不立即写盘', rawSaved() === rawBeforeAdd);
+  check('自动保存: flush 写入带版本与时间戳的存档',
+    A.flush() === true && (() => {
+      const env = JSON.parse(rawSaved());
+      return env.v === 1 && env.savedAt > 0 && /AUTOSAVE-PROBE/.test(env.scene);
+    })());
+  const d1 = readScene();
+  check('自动保存: 存档含 objects / settings / cam 三段',
+    Array.isArray(d1.objects) && d1.objects.length === base + 1 && !!d1.settings && !!d1.cam);
+
+  app.undo();
+  A.flush();
+  check('自动保存: 撤销后存档同步回退（不会刷新又冒出撤销前的元件）',
+    readScene().objects.length === base && !/AUTOSAVE-PROBE/.test(rawSaved()),
+    '存档元件数=' + readScene().objects.length);
+
+  // 模拟「上次会话留下的存档」：与当前场景不同，且当前是演示/测试场景
+  const lastScene = JSON.stringify({
+    objects: [{ type: 'pointSource', x: 42, y: 17, brightness: 1, wavelength: 550, name: 'RESTORED' }],
+    settings: { theme: 'dark', cutoff: 1e-4 }, cam: { x: 0, y: 0, scale: 1 },
+  });
+  storage.setItem(A.key, JSON.stringify({ v: 1, savedAt: Date.now(), scene: lastScene }));
+  const beforeCount = st.objects.length;
+  check('启动恢复: 检测到不同场景时弹出恢复条，且绝不自动覆盖当前场景',
+    A.checkStartup() === true && bar.style.display === 'block' && A.pending() === true && st.objects.length === beforeCount,
+    `display=${bar.style.display} 元件=${st.objects.length}`);
+  check('启动恢复: 提示写清元件数与「未自动覆盖」',
+    /检测到上次的场景/.test(byId['restoreNote'].textContent) && /1 个元件/.test(byId['restoreNote'].textContent)
+    && /未自动覆盖/.test(byId['restoreNote'].textContent), byId['restoreNote'].textContent);
+
+  const snapshotRaw = rawSaved();
+  app.pushHistory();
+  check('启动恢复: 用户没选择前暂停自动保存，存档不被当前场景冲掉',
+    A.flush() === false && rawSaved() === snapshotRaw);
+
+  byId['restoreYes'].onclick();
+  check('启动恢复: 点「恢复上次场景」后按 type 重建（函数也回来了）',
+    st.objects.length === 1 && st.objects[0].name === 'RESTORED' && typeof st.objects[0].emit === 'function',
+    '元件=' + st.objects.map(o => o.name).join(','));
+  check('启动恢复: 恢复后收起提示并立刻落盘',
+    bar.style.display === 'none' && A.pending() === false && /RESTORED/.test(rawSaved()));
+
+  storage.setItem(A.key, JSON.stringify({
+    v: 1, savedAt: Date.now(),
+    scene: JSON.stringify({ objects: [
+      { type: 'pointSource', x: 1, y: 2, name: 'OLD-A' }, { type: 'pointSource', x: 3, y: 4, name: 'OLD-B' },
+    ], settings: {}, cam: { x: 0, y: 0, scale: 1 } }),
+  }));
+  A.checkStartup();
+  byId['restoreNo'].onclick();
+  check('启动恢复: 点「重新开始」放弃存档并收起提示',
+    rawSaved() === null && bar.style.display === 'none' && A.pending() === false);
+
+  // localStorage 配额/隐私模式降级
+  storage._fail = true;
+  check('自动保存: 存储抛错时安全降级（不崩、返回 false）', A.write() === false);
+  app.render();
+  check('自动保存: 降级原因显示在状态栏',
+    /自动保存不可用/.test(byId['stat'].textContent) && A.status() !== 'ok', byId['stat'].textContent);
+  storage._fail = false;
+  A.write(); app.render();
+  check('自动保存: 存储恢复后提示消失',
+    A.status() === 'ok' && !/自动保存不可用/.test(byId['stat'].textContent));
+  A.discard();
 }
 
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
