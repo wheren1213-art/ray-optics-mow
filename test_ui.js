@@ -127,7 +127,7 @@ canvas._rect = { left: 0, top: 0, width: 800, height: 600 };
 
 const byId = {};
 for (const id of ['hint', 'stat', 'props', 'tools', 'rayDensity', 'rdv', 'simColors', 'defWave', 'dwv',
-  'cutoff', 'cov', 'covNote', 'showGrid', 'clearBtn', 'undoBtn', 'redoBtn', 'copyBtn', 'resetView',
+  'cutoff', 'cov', 'covNote', 'budgetNote', 'showGrid', 'clearBtn', 'undoBtn', 'redoBtn', 'copyBtn', 'resetView',
   'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn',
   'viewMode', 'obsBox', 'obsX', 'obsY', 'obsR', 'emit3d', 'emit3dRow',
   'themeSel', 'correctBrightness', 'colorMode', 'colorModeRow', 'polColor', 'polLegendRow']) {
@@ -2288,6 +2288,33 @@ function panelButton(text) {
       un.filter((o) => /rgb\(178,169,169\)/.test(String(o.style))).length === 0,
       String(un.length) + ' 笔');
   }
+}
+
+/* 23. 光线预算打满：状态栏上方必须出现告警，预算恢复后要自动收起 */
+{
+  if (app.is3dView && app.is3dView()) app.setView('2d');
+  byId['demoBtn'].onclick();          // 回到含点光源的演示场景，保证 20 条预算一定打满
+  const el = byId['budgetNote'];
+  const had = Object.prototype.hasOwnProperty.call(st.settings, 'maxRays');
+  const old = st.settings.maxRays;
+  st.settings.maxRays = 20;
+  app.render();
+  const probe = app.O.trace({ objects: st.objects, settings: st.settings });
+  check('预算提示: 打满 20 条时告警出现且写明还剩多少分支',
+    el.style.display === 'block' && /预算/.test(el.textContent) && /深层分支/.test(el.textContent),
+    `display=${el.style.display} text=${el.textContent} probe=${probe.rayCount}/${probe.truncated} view3d=${app.is3dView()}`);
+  check('预算提示: 文案带上本次生效的上限', /20 条/.test(el.textContent), el.textContent);
+  if (had) st.settings.maxRays = old; else delete st.settings.maxRays;
+  app.render();
+  check('预算提示: 预算充足后告警收起且文字清空',
+    el.style.display === 'none' && el.textContent === '', `display=${el.style.display} text=${el.textContent}`);
+
+  // 引擎与界面解耦：直接喂一份带 truncated 的结果也要能正确显示 / 收起
+  app.updateBudgetNote({ truncated: 17, budget: 500 });
+  check('预算提示: 引擎回报 17 条未追分支时显示 500 条上限',
+    el.style.display === 'block' && /17 条/.test(el.textContent) && /500 条/.test(el.textContent), el.textContent);
+  app.updateBudgetNote({ truncated: 0, budget: 500 });
+  check('预算提示: truncated=0 时不残留上一条告警', el.style.display === 'none');
 }
 
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);

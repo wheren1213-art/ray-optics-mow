@@ -2700,6 +2700,26 @@
     if (el.textContent !== txt) el.textContent = txt;
   }
 
+  /* 光线预算打满的告警：与「亮度截断」是两回事。
+     截断是用户主动调滑块丢弱光（上面那行小字）；预算是引擎的硬上限，
+     默认 20000 条，先入先出下被丢的是**后入队的深层分支**，
+     画面表现为「毫无规律地缺一片杂光」。不告诉用户就会被当成渲染 bug。 */
+  function updateBudgetNote(res) {
+    const el = document.getElementById('budgetNote');
+    if (!el) return;
+    const left = (res && res.truncated) || 0;
+    if (!left) {
+      if (el.style.display !== 'none') el.style.display = 'none';
+      if (el.textContent) el.textContent = '';
+      return;
+    }
+    const budget = (res && res.budget) || state.settings.maxRays || 20000;
+    const txt = `⚠ 已达 ${budget} 条光线预算，还有 ${left} 条深层分支未追——请降低射线密度或调高亮度截断`;
+    if (el.textContent !== txt) el.textContent = txt;
+    // CSS 里默认 display:none，这里必须用行内样式显式盖掉，不能用 '' 兜
+    if (el.style.display !== 'block') el.style.display = 'block';
+  }
+
   /* 当前模式生效的射线密度（原版 rayDensity getter 的等价物） */
   function activeDensity() {
     const m = state.settings.mode || 'rays';
@@ -2755,7 +2775,7 @@
       state.objects, state.settings.rayDensity, state.settings.mode,
       state.settings.cutoff, state.settings.simulateColors,
       state.settings.defaultWavelength, state.settings.maxDepth,
-      state.settings.emit3d,
+      state.settings.emit3d, state.settings.maxRays,
     ]);
     if (trace3Key !== key || !trace3Res) {
       trace3Res = O.trace3({ objects: state.objects, settings: state.settings, scope: state.scope });
@@ -2764,6 +2784,7 @@
     const res = trace3Res;
     lastResult = res;
     updateCutoffNote();
+    updateBudgetNote(res);
     V.enabled = true;
     /* 旋转中心恒等于选中元件的中心：每帧重算，元件被改坐标/拖动/撤销后中心立刻跟上。
        代价是每个选中元件一次 center2d + P3（纯算术），远小于追踪本身。 */
@@ -2895,6 +2916,7 @@
     state.settings.rayDensity = activeDensity();
     lastResult = O.trace({ objects: state.objects, settings: state.settings, scope: state.scope });
     updateCutoffNote();
+    updateBudgetNote(lastResult);
 
     const viewMode = state.settings.mode || 'rays';
     /* 玻璃填充画在光线**之下**（原版把玻璃放在 below-light 层，光线叠在它上面），
@@ -3754,7 +3776,7 @@
       getHandles, applyHandle, bulgeHandlePos, setBulgeFromPoint,
       uniqueName, rehydrate, applyNumInput, CATS, SCHEMA, SEG_TYPES,
       setViewMode, ensureObserver, syncViewControls, imagePoints, applyObserverInput, syncGlobals,
-      activeDensity, setActiveDensity, fmtCutoff, cutoffHint, updateCutoffNote,
+      activeDensity, setActiveDensity, fmtCutoff, cutoffHint, updateCutoffNote, updateBudgetNote,
       applyTheme, setCorrectBrightness, setColorMode, syncColorControls,
       effectiveColorMode, rayRelCorrect, toneMapLightLayer, THEMES, lightLayerInfo,
       // 绘制形态（测试用：直接调单个元件的绘制分支）

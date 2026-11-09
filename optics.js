@@ -2858,7 +2858,11 @@
         });
       }
     }
-    return { rays: out, rayCount: n, hits: hitLog, pruned };
+    /* 预算打满时队列里剩下的分支被静默丢掉，画面会"随机缺一角"。
+       truncated = 未被追踪的排队分支数（head 之后的全部，包括还没判断是否低于截断线的），
+       budget 一并返回，界面提示才不会读到另一份默认值。 */
+    const truncated = queue.length - head;
+    return { rays: out, rayCount: n, hits: hitLog, pruned, truncated, budget: maxRays };
   }
 
   /* ===================== 视图模式：延长线 / 像点 / 观察者 =====================

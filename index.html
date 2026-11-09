@@ -10,7 +10,7 @@
     :root {
       --bg: #0b0e13; --panel: #12161d; --panel2: #171c25; --line: #262d39;
       --ink: #e6edf3; --muted: #8b98a9; --accent: #4d9dff; --accent2: #7c5cff;
-      --danger: #ff4d6d; --ok: #2bbf6a;
+      --danger: #ff4d6d; --ok: #2bbf6a; --warn: #ffb454;
       /* 下面这些在浅色主题里都要换掉 */
       --canvas: #05070a;
       --input: #0d1219; --hoverbg: #1b2431; --deep: #10151c;
@@ -23,7 +23,7 @@
     html[data-theme="light"] {
       --bg: #eef2f7; --panel: #ffffff; --panel2: #f4f7fb; --line: #d2dae4;
       --ink: #1f2937; --muted: #5f6b7a; --accent: #1668d6; --accent2: #6d4aff;
-      --danger: #d62f4f; --ok: #12855b;
+      --danger: #d62f4f; --ok: #12855b; --warn: #a85b00;
       --canvas: #f6f8fb;
       --input: #ffffff; --hoverbg: #e8f0fb; --deep: #eaeff6;
       --overlay: rgba(255, 255, 255, .9); --chip: #eef2f8;
@@ -55,6 +55,10 @@
     #canvas { display: block; width: 100%; height: 100%; background: var(--canvas); }
     #stat { position: absolute; left: 12px; bottom: 10px; font-size: 12px; color: var(--cat);
       background: var(--overlay); padding: 4px 9px; border-radius: 6px; border: 1px solid var(--line); pointer-events: none; }
+    /* 光线预算打满时的告警：贴在状态栏上方，与「亮度截断」的小字提示区分开 */
+    #budgetNote { position: absolute; left: 12px; bottom: 40px; display: none; max-width: min(620px, 72%);
+      font-size: 11.5px; line-height: 1.5; color: var(--warn); background: var(--overlay);
+      padding: 5px 9px; border-radius: 6px; border: 1px solid var(--warn); pointer-events: none; }
     #viewTabs { position: absolute; right: 12px; top: 10px; display: flex; gap: 3px;
       background: var(--overlay); border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
     #viewTabs button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px;
@@ -147,6 +151,7 @@
     <div id="center">
       <canvas id="canvas"></canvas>
       <div id="hint"></div>
+      <div id="budgetNote"></div>
       <div id="stat"></div>
       <div id="viewTabs">
         <button type="button" data-view="2d" class="on">2D</button>

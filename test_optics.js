@@ -2155,5 +2155,30 @@ const dist = O.vec.dist;
     digest(O.trace(sc2)) === digest(Oshift.trace(sc2)));
 }
 
+// ---- 36. 光线预算：打满时回报 truncated / budget，不再静默丢分支 ----
+{
+  const build = (maxRays) => {
+    const objects = [];
+    for (let i = 0; i < 6; i++) {
+      objects.push(O.TYPES.pointSource.create({ x: -280 + i * 30, y: -120 + i * 45, brightness: 1, wavelength: 550 }));
+    }
+    objects.push(O.TYPES.glassBlock.create({
+      verts: [{ x: -40, y: -150 }, { x: 40, y: -150 }, { x: 40, y: 150 }, { x: -40, y: 150 }], refIndex: 1.5,
+    }));
+    return { objects, settings: { rayDensity: 0.12, cutoff: 1e-4, maxDepth: 40, maxRays, far: 6000 } };
+  };
+  const tiny = O.trace(build(200));
+  const roomy = O.trace(build(20000));
+  check('预算: 打满时 rayCount 正好等于上限', tiny.rayCount === 200, 'rayCount=' + tiny.rayCount);
+  check('预算: 打满时 truncated > 0，且随预算放宽降为 0',
+    tiny.truncated > 0 && roomy.truncated === 0, `200→${tiny.truncated} · 20000→${roomy.truncated}`);
+  check('预算: 回报 budget 即本次生效的上限',
+    tiny.budget === 200 && roomy.budget === 20000);
+  check('预算: truncated 与 pruned 是两个独立计数（弱光截断不等于预算截断）',
+    typeof tiny.truncated === 'number' && typeof tiny.pruned === 'number' && tiny.rayCount === tiny.budget);
+  check('预算: 3D 追踪同样回报（共用主循环）',
+    O.trace3(build(200)).truncated > 0 && O.trace3(build(200)).budget === 200);
+}
+
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
 process.exit(fail ? 1 : 0);
