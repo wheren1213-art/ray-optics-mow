@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ray Optics · 光线追踪模拟器（复刻 ricktu288/ray-optics）</title>
+  <style>
+    * { box-sizing: border-box; }
+    :root {
+      --bg: #0b0e13; --panel: #12161d; --panel2: #171c25; --line: #262d39;
+      --ink: #e6edf3; --muted: #8b98a9; --accent: #4d9dff; --accent2: #7c5cff;
+      --danger: #ff4d6d; --ok: #2bbf6a;
+      /* 下面这些在浅色主题里都要换掉 */
+      --canvas: #05070a;
+      --input: #0d1219; --hoverbg: #1b2431; --deep: #10151c;
+      --overlay: rgba(10, 14, 20, .72); --chip: #191f29;
+      --cat: #a9b6c7; --label: #c6d2e0; --sel: #ff4d6d;
+      --dangerbg: #1a0f13; --dangerhover: #26141a;
+      --codebg: #1b2431; --codeink: #a9c7ff;
+      --piecebg: rgba(255, 255, 255, 0.02);
+    }
+    html[data-theme="light"] {
+      --bg: #eef2f7; --panel: #ffffff; --panel2: #f4f7fb; --line: #d2dae4;
+      --ink: #1f2937; --muted: #5f6b7a; --accent: #1668d6; --accent2: #6d4aff;
+      --danger: #d62f4f; --ok: #12855b;
+      --canvas: #f6f8fb;
+      --input: #ffffff; --hoverbg: #e8f0fb; --deep: #eaeff6;
+      --overlay: rgba(255, 255, 255, .9); --chip: #eef2f8;
+      --cat: #4a5563; --label: #374151; --sel: #d62f4f;
+      --dangerbg: #fdecef; --dangerhover: #fbdde3;
+      --codebg: #eef2f8; --codeink: #1f5fbf;
+      --piecebg: rgba(0, 0, 0, 0.02);
+    }
+    html, body { margin: 0; height: 100%; font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; color: var(--ink); background: var(--bg); overflow: hidden; }
+    #app { display: flex; height: 100vh; }
+    /* 左侧工具栏 */
+    #left { width: 158px; background: var(--panel); border-right: 1px solid var(--line); padding: 10px 10px 24px; overflow-y: auto; }
+    #left h3 { font-size: 12px; color: var(--muted); margin: 4px 0 8px; letter-spacing: 1px; }
+    .cat { font-size: 12px; font-weight: 700; color: var(--cat); margin: 12px 0 6px; padding-bottom: 3px; border-bottom: 1px solid var(--line); letter-spacing: 1px; }
+    .cat:first-of-type { margin-top: 6px; }
+    .tool { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; padding: 6px 9px; margin-bottom: 4px;
+      border: 1px solid var(--line); background: var(--panel2); color: var(--ink); border-radius: 7px; cursor: pointer; font-size: 13px;
+      transition: background .12s, border-color .12s; }
+    .tool .ic { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: 0 0 18px;
+      font-size: 13px; color: var(--accent); font-weight: 700; }
+    .tool:hover { border-color: var(--accent); background: var(--hoverbg); }
+    .tool.active { background: var(--accent); color: #fff; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(77,157,255,.25); }
+    .tool.active .ic { color: #fff; }
+    .tool.more-toggle { justify-content: center; background: var(--deep); color: var(--muted); font-size: 12px; }
+    .divider { height: 1px; background: var(--line); margin: 6px 2px; }
+    .more-wrap { margin-bottom: 6px; }
+    /* 中间画布 */
+    #center { flex: 1; position: relative; min-width: 0; background: var(--canvas); }
+    #canvas { display: block; width: 100%; height: 100%; background: var(--canvas); }
+    #stat { position: absolute; left: 12px; bottom: 10px; font-size: 12px; color: var(--cat);
+      background: var(--overlay); padding: 4px 9px; border-radius: 6px; border: 1px solid var(--line); pointer-events: none; }
+    #viewTabs { position: absolute; right: 12px; top: 10px; display: flex; gap: 3px;
+      background: var(--overlay); border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
+    #viewTabs button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px;
+      padding: 4px 13px; border-radius: 6px; cursor: pointer; transition: background .12s, color .12s; }
+    #viewTabs button:hover { color: var(--ink); background: var(--hoverbg); }
+    #viewTabs button.on { background: var(--accent); color: #fff; }
+    #hint { position: absolute; left: 12px; top: 10px; font-size: 12px; color: var(--label); max-width: 62%;
+      background: var(--overlay); padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line);
+      line-height: 1.5; pointer-events: none; }
+    #hint b { color: var(--accent); }
+    #hint .sel { color: var(--sel); font-weight: 600; }
+    /* 右侧面板 */
+    #right { width: 300px; background: var(--panel); border-left: 1px solid var(--line); padding: 12px; overflow-y: auto; }
+    #right h3 { font-size: 13px; margin: 16px 0 8px; color: var(--muted); letter-spacing: .5px; }
+    #right h3:first-child { margin-top: 0; }
+    .topbar + h3 { margin-top: 0; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 13px; }
+    .row label { color: var(--ink); }
+    .row input[type=number], .row input[type=text] { width: 88px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
+      background: var(--input); color: var(--ink); }
+    .row input[type=range] { width: 132px; accent-color: var(--accent); }
+    .row input[type=checkbox] { accent-color: var(--accent); }
+    .row select { width: 100px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
+      background: var(--input); color: var(--ink); font-size: 13px; }
+    .row .val { font-size: 12px; color: var(--muted); width: 44px; text-align: right; }
+    .btn { display: block; width: 100%; padding: 8px; margin-bottom: 6px; border: 1px solid var(--line);
+      background: var(--panel2); border-radius: 7px; cursor: pointer; font-size: 13px; color: var(--ink); }
+    .btn:hover { border-color: var(--accent); background: var(--hoverbg); }
+    .btn:disabled { opacity: .38; cursor: default; border-color: var(--line); background: var(--panel2); }
+    .btnrow { display: flex; gap: 6px; }
+    .btnrow .btn { flex: 1; }
+    .topbar { display: flex; gap: 6px; margin-bottom: 6px; }
+    .topbar .btn { flex: 1; margin-bottom: 0; padding: 7px 6px; }
+    .btn.danger { color: var(--danger); border-color: var(--danger); opacity: .9; }
+    #props { border-top: 1px dashed var(--line); margin-top: 6px; padding-top: 8px; }
+    .ptitle { font-weight: 700; font-size: 14px; margin-bottom: 8px; color: var(--accent); display: flex; align-items: center; gap: 6px; }
+    .ptitle .tag { font-size: 10.5px; color: var(--muted); font-weight: 500; border: 1px solid var(--line); padding: 1px 6px; border-radius: 999px; }
+    .pgroup { font-size: 11.5px; color: var(--muted); letter-spacing: 1px; margin: 12px 0 6px; padding-bottom: 3px; border-bottom: 1px solid var(--line); }
+    .prow { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; font-size: 13px; gap: 8px; }
+    .prow label { color: var(--label); }
+    .prow input[type=number] { width: 88px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--input); color: var(--ink); }
+    .prow input[type=text] { width: 150px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--input); color: var(--ink); font-size: 12px; }
+    .prow input[type=checkbox] { accent-color: var(--accent); }
+    .del { margin-top: 12px; width: 100%; padding: 7px; border: 1px solid var(--danger); color: var(--danger); background: var(--dangerbg); border-radius: 7px; cursor: pointer; }
+    .del:hover { background: var(--dangerhover); }
+    .hint { font-size: 12px; color: var(--muted); line-height: 1.7; }
+    .dim { opacity: 0.65; font-size: 11px; }
+    /* 公式输入：带公式的字段淡蓝底，语法错的红框 */
+    .prow input.numin { width: 132px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--input); color: var(--ink); font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
+    .prow input.numin:focus { outline: none; border-color: var(--accent); }
+    .prow input.numin.is-expr { border-color: rgba(77,157,255,0.75); background: rgba(77,157,255,0.10); color: var(--codeink); }
+    .prow input.numin.bad { border-color: var(--sel); background: rgba(255,77,109,0.10); color: var(--danger); }
+    /* 方程输入：独占一行，等宽 */
+    .prow.pcol { display: block; }
+    .prow.pcol label { display: block; margin-bottom: 4px; }
+    .prow input.numin.codein { width: 100%; font-family: ui-monospace, Consolas, monospace; }
+    /* 参数曲线分段卡片 */
+    .piece { border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px; margin: 6px 0; background: var(--piecebg); }
+    .piece .ph { font-size: 11px; color: var(--muted); margin-bottom: 5px; display: flex; align-items: center; gap: 6px; }
+    .piece .ph button { padding: 1px 7px; font-size: 11px; border-radius: 5px; border: 1px solid var(--line); background: var(--chip); color: var(--ink); cursor: pointer; }
+    .mini { padding: 5px 9px; font-size: 12px; border-radius: 7px; border: 1px solid var(--line); background: var(--chip); color: var(--ink); cursor: pointer; margin-top: 4px; }
+    .prow input:disabled { opacity: 0.5; }
+    .errbox { margin: 8px 0; padding: 7px 9px; border-radius: 7px; background: rgba(255,77,109,0.12); border: 1px solid rgba(255,77,109,0.55); color: var(--danger); font-size: 12px; line-height: 1.6; word-break: break-all; }
+    .phint { font-size: 11px; color: var(--muted); line-height: 1.65; margin: 4px 0 2px; opacity: 0.85; }
+    .help { font-size: 11.5px; color: var(--muted); line-height: 1.75; border-top: 1px dashed var(--line); margin-top: 10px; padding-top: 8px; }
+    .help code { background: var(--codebg); color: var(--codeink); padding: 1px 5px; border-radius: 4px; }
+    .help b { color: var(--cat); }
+  </style>
+</head>
+
+<body>
+  <div id="app">
+    <!-- 工具栏 -->
+    <div id="left">
+      <h3>工具</h3>
+      <div id="tools"></div>
+    </div>
+
+    <!-- 画布 -->
+    <div id="center">
+      <canvas id="canvas"></canvas>
+      <div id="hint"></div>
+      <div id="stat"></div>
+      <div id="viewTabs">
+        <button type="button" data-view="2d" class="on">2D</button>
+        <button type="button" data-view="3d">3D</button>
+      </div>
+    </div>
+
+    <!-- 右侧面板 -->
+    <div id="right">
+      <div class="topbar">
+        <button class="btn" id="undoBtn" disabled title="撤销 (Ctrl+Z)">↶ 撤销</button>
+        <button class="btn" id="redoBtn" disabled title="重做 (Ctrl+Shift+Z)">↷ 重做</button>
+      </div>
+      <h3>属性</h3>
+      <div id="props"></div>
+
+      <h3>全局设置</h3>
+      <div class="row"><label>视图模式</label><select id="viewMode">
+        <option value="rays">光线</option>
+        <option value="extended">延长线（看虚像）</option>
+        <option value="images">全部像点</option>
+        <option value="observer">观察者所见</option>
+      </select></div>
+      <div class="row" id="view3dRow" style="display:none"><label>3D 视角</label><select id="camPreset">
+        <option value="side">侧视（对齐 2D）</option>
+        <option value="iso">立体</option>
+        <option value="top">俯视</option>
+        <option value="free">自由（拖拽旋转）</option>
+      </select></div>
+      <div class="row" id="emit3dRow" style="display:none"><label title="开启后点光源/角度光源发真正的三维光场：角度光源是光锥、点光源 360° 是整球；关掉则退回与 2D 逐点一致的平面光扇，用于对照">3D 光源</label><input id="emit3d" type="checkbox" checked></div>
+      <div id="obsBox" style="display:none">
+        <div class="row"><label>观察者 x</label><input id="obsX" type="number" step="1" value="250"></div>
+        <div class="row"><label>观察者 y</label><input id="obsY" type="number" step="1" value="0"></div>
+        <div class="row"><label>瞳孔半径</label><input id="obsR" type="number" min="4" step="1" value="30"></div>
+      </div>
+      <div class="row"><label>主题</label><select id="themeSel">
+        <option value="dark">深色</option>
+        <option value="light">浅色</option>
+      </select></div>
+      <div class="row"><label>射线密度</label><input id="rayDensity" type="range" min="0.02" max="1" step="0.01" value="0.10"><span class="val" id="rdv">0.10</span></div>
+      <div class="row"><label>按波长着色</label><input id="simColors" type="checkbox"></div>
+      <div class="row"><label>正确亮度</label><input id="correctBrightness" type="checkbox"></div>
+      <div class="row" id="colorModeRow" style="display:none"><label>颜色叠加</label><select id="colorMode">
+        <option value="linear">线性</option>
+        <option value="linearRGB">线性 RGB（易过曝）</option>
+        <option value="reinhard">Reinhard 压缩</option>
+        <option value="colorizedIntensity">强度伪彩</option>
+      </select></div>
+      <div class="row"><label>默认波长</label><input id="defWave" type="number" min="380" max="700" step="1" value="550"><span class="val" id="dwv">550</span></div>
+      <div class="row"><label>亮度截断</label><input id="cutoff" type="range" min="-6" max="-1" step="0.1" value="-6"><span class="val" id="cov">1e-6</span></div>
+      <div class="row"><label>显示网格</label><input id="showGrid" type="checkbox" checked></div>
+
+      <h3>场景</h3>
+      <button class="btn" id="copyBtn">复制选中 (Ctrl+D)</button>
+      <button class="btn" id="demoBtn">载入演示场景</button>
+      <button class="btn" id="clearBtn">清空</button>
+      <button class="btn" id="resetView">复位视图</button>
+      <button class="btn" id="saveBtn">保存场景 (JSON)</button>
+      <button class="btn" id="loadBtn">载入场景 (JSON)</button>
+      <button class="btn" id="pngBtn">导出 PNG</button>
+      <input id="fileInput" type="file" accept="application/json" style="display:none" />
+
+      <div class="help">
+        <b>操作：</b><br>
+        • 左侧按分类选工具（光源 / 反射镜 / 玻璃·透镜 / <b>偏振</b> / 阻挡 / 其他），<code>更多 ▾</code> 展开低频元件。<br>
+        • 画线/轴类点两点放置；点/圆类点中心再拖半径；方块类点一处生成。<br>
+        • <b>曲线类（抛物面镜、圆弧镜、曲线镜、自定义镜/玻璃/曲面）</b>：先点两点定<b>两端</b>（口径），再移动鼠标拖出<b>曲率</b>，第三下确认。选中后可直接拖<b>空心圆</b>改曲率（抛物面镜的空心圆是焦点，拖远变平、拖近变弯；圆弧镜的空心圆在弧顶）。<br>
+        • <b>选择模式</b>下：鼠标移到元件上会高亮，点击选中，<b>拖动主体平移</b>，拖端点/圆心手柄改形状。<br>
+        • <b>多选</b>：空白处按住左键拖动<b>框选</b>；<code>Shift+点击</code> 加选/减选；<code>Ctrl+A</code> 全选。多选后拖任意一个可整体移动。<br>
+        • <b>复制</b>：<code>Ctrl+D</code> 原位复制、<code>Ctrl+C</code>/<code>Ctrl+V</code> 复制粘贴；复制出的元件会自动被选中，可直接拖动。<br>
+        • <b>撤销 / 重做</b>：<code>Ctrl+Z</code> / <code>Ctrl+Shift+Z</code>（或 <code>Ctrl+Y</code>），右侧"场景"里也有按钮。<br>
+        • 选中后右侧"属性"可改<b>位置坐标</b>与参数；方向键微调，<code>Del</code> 删除，<code>Esc</code> 取消。<br>
+        • <b>数值可以写公式</b>：如 <code>100*2</code>、<code>sqrt(2)</code>、<code>2*pi</code>、<code>sin(deg(30))</code>、<code>R*cos(t)</code>（R/t 来自模块变量，见后续批次）。带公式的输入框是蓝底，写错会红框并给出原因。<br>
+        • <b>名称 / 锁定</b>：每个元件有名字（自动编号，可改）；勾选"锁定"后不能拖动、不能改参数，但仍可选中与删除，画布上会有小锁标记。<br>
+        • <b>视图模式</b>：<b>光线</b>（原始光线）／<b>延长线</b>（橙色细线＝光线反向延长，交点是虚像；灰色点线＝被挡住后本该去的方向）／<b>全部像点</b>（黄点＝实像、橙点＝虚像、灰点＝虚物）／<b>观察者所见</b>（蓝圆＝瞳孔，可拖动，只有进入瞳孔的光线才显示，蓝色虚线指向眼睛看到的像）。<br>
+        • <b>主题</b>：深色（默认，光线最清楚）／浅色（白底，适合投影和打印）。光线、元件、选中、网格的颜色都随主题走，画布内容而不是面板。<br>
+        • <b>正确亮度</b>：把颜色累加从「逐条 alpha 叠加」换成<b>浮点光层 + 色调映射</b>——单条光线的强度 = 亮度 ÷ 射线密度，所以<b>无论密度设多大，画面总亮度都不变</b>，改变密度只改变平滑程度。四种叠加方式：<code>线性</code>（超出 1 的部分整体归一化，保色相）、<code>线性 RGB</code>（逐通道截断，容易过曝成白块）、<code>Reinhard</code>（色调压缩，亮度跨度大时最稳）、<code>强度伪彩</code>（亮度→对数彩虹，用来看功率分布）。<br>
+        • <b>射线密度与亮度截断</b>：光线/延长线模式与成像模式<b>各记一份密度</b>（成像模式要密到能把像点画实，光线模式稀疏些才不糊）。一条光线的亮度 ≈ 总亮度 ÷ 条数，所以截断值用对数刻度，默认 1e-6。<br>
+        • <b>点光源</b>：发散角 + 旋转角；<b>角度光源</b>：中心朝向 + 总张角。两者都可拖<b>黄色方块手柄</b>旋转，也可在右侧精确输入。<br>
+        • 滚轮缩放；<b>中键 / 右键 / 按住空格</b>拖动平移视图。<br>
+        • <b>正交百叶</b>（玻璃·透镜）：模拟像航 MOW-PLATE 那类<b>微通道矩阵光波导</b>平板。两片玻璃正交贴合，每片里密排着<b>垂直于板面</b>的镜面条，两层错开 90°，合起来就是一格格 p×p、深 2t 的方形光管（四壁全镜面）。因为<b>管壁都平行于板法线</b>，光不会被原路弹回：沿法线的分量守恒，横向每撞一次壁翻一次符号 → <b>光反射若干次后从背面出去，方向变成入射方向的镜像</b>，板后因此生成对称的<b>实像</b>（这就是 MOW 的"光场复制"）。参数：<b>单层厚度</b>（= 通道深度，默认 3）、<b>反光条间距</b>（= 单胞宽度，默认 0.3）、<b>平板尺寸</b>；<b>0 次反射直穿的窗口半角 = atan(间距/厚度)</b>，默认 ±5.7°，越斜撞得越多，每撞一次亮度乘 0.96。2D 只看得见一层通道，两层正交的方通道要切到 3D 才看得见。<br>
+        • <b>单层百叶</b>（玻璃·透镜）：正交百叶的其中一层，叶片姿态可调，用来单独研究一层的遮挡与偏折。两个角度各管一件事：<b>叶片倾角</b>是<b>侧视方向上的倾斜</b>（叶片从垂直板面倒开，2D 里直接看得见，透光窗与板后镜像实像整体偏向一侧，倾多少度窗就偏多少度）；<b>叶片方位</b>是<b>绕板面法线转</b>（即"沿 z 轴"转），把叶片从沿板长一排倒向沿纵深一排——<b>侧视里完全看不出变化</b>（0° 时等价于正交百叶的单层），转得越多投影间距越大、越不挡光，90° 时侧视等同于透明，要切到 3D 才看得见。物理上光在叶片间<b>真实弹跳</b>：每撞一次翻一次横向分量、亮度乘 0.96，从入射面拐出去的算被挡回；方位不为 0 时部分反射会把光带出 2D 平面，侧视只是投影，精确截面看 3D。其余参数同正交百叶。<br>
+        • <b>偏振</b>（"偏振"分类）：每条光线带完整的 <b>Stokes 四参量</b>（总功率 / 面内−面外 / ±45° / 右旋−左旋），所以自然光、部分偏振、线偏振、圆偏振都能表示，而不只是"s 多还是 p 多"。<br>
+        &nbsp;&nbsp;<b>光源</b>多了"线偏振（按角度）"与"圆偏振"两项，配"<b>偏振角</b>"（0° = 面内，90° = 垂直纸面）和"旋向"。<br>
+        &nbsp;&nbsp;<b>偏振片</b>：透光轴绕自身法线转（0° 沿板长、90° 沿纵深），按 Malus cos² 衰减；"漏光比"是正交方向的残留，0 = 理想偏振片。<br>
+        &nbsp;&nbsp;<b>波片</b>：相位差 <b>180° = 半波片</b>（线偏振翻到快轴的镜像方向、圆偏振翻手性），<b>90° = 四分之一波片</b>（线偏振变圆偏振）。<br>
+        &nbsp;&nbsp;<b>探测器</b>可以"装检偏器"并设检偏轴：读数除 F⊥/F∥ 之外再给 <b>DoP、偏振方位角、椭圆率</b>以及<b>透过检偏器的功率</b>。扫一遍检偏轴、看透过功率的极大极小时刻，就能把偏振态测出来。<br>
+        &nbsp;&nbsp;<b>平面镜</b>新增"介质折射率"：0 = 金属镜（rs = rp，偏振态原样保持、反射率 100%）；填 1.5 之类则按裸介质表面的菲涅耳反射算，<b>布儒斯特角上 p 分量精确灭掉</b>，反射光变成纯 s。<br>
+        &nbsp;&nbsp;局限说清楚：3D 里<b>偏振片 / 波片 / 探测器检偏</b>都按板面内的真实轴向直接算，与 2D 一致；<b>球面透镜</b>走 3D 法线 + 菲涅耳，也准。只有"玻璃块 / 棱柱"这类<b>折射</b>元件，3D 里那条路径是"平面内算 + 面外分量守恒"，偏振只跟着方向做参考系旋转，不做 s/p 分解 —— 需要精确偏振的折射请先看 2D。2D 下全程精确。<br>
+        • <b>2D / 3D 视图</b>（画布右上角切换）：<b>2D 是母版</b>，3D 是它的立体呈现；3D 里能选中、框选、删改属性，但<b>不能在 3D 里拖动元件本体</b>（位置仍用 2D 画布或右侧面板的坐标改）。<br>
+        &nbsp;&nbsp;<b>2D 就是 3D 的侧视图</b>：2D 平面即 3D 空间里那张竖直平面，<b>Z 轴恒为竖直向上、不随拖动倾斜</b>；视角下拉选“侧视”时 3D 画面与 2D 画布逐点重合。<br>
+        &nbsp;&nbsp;3D 里的操作：<b>右键拖</b>＝绕旋转中心转动（转盘式，竖直轴不会跟着歪）、<b>中键拖</b>＝平移视图（不改朝向，没有中键就 <code>空格+左键</code> 或 <code>Alt+左键</code>）、<b>滚轮</b>＝缩放；<b>左键</b>＝点选元件，空白处按下再拖＝框选（<code>Shift</code> 叠加选区）。右下角的轴标指示 x / 纵深 / 竖直三个方向。<br>
+        &nbsp;&nbsp;<b>选中的元件就是旋转中心</b>：选什么就绕着什么转，屏幕上的红色小十字标出中心位置；取消选中（点空白处 / <code>Esc</code>）则回到绕画面中心转。轴本身仍可绕元件自身轴向自转。<br>
+        &nbsp;&nbsp;<b>立体形状由元件类型决定</b>：曲面类（抛物面镜 / 圆弧镜 / 曲线类 / 圆形玻璃）<b>以及球面透镜</b>绕自身对称轴<b>回转</b>——抛物面镜是真旋转抛物面（焦点是一个点）、圆弧镜是真球面、球面透镜是真双球面（两个方向都聚焦，有球差）；平面类与其余闭合区域（平面镜、理想透镜、分束镜、玻璃块…）沿面外法向<b>平移扫掠</b>，平面镜得到一块立着的矩形镜面。<br>
+        &nbsp;&nbsp;<b>3D 属性在右侧属性面板里改</b>（2D / 3D 都能看到）：选中元件后有“纵深 z / 倾角 X° / 倾角 Y° / 自转°”四项。纵深是离开 2D 平面的距离，倾角把元件转出平面，自转只改口径朝向（回转体无变化）。<br>
+        &nbsp;&nbsp;<b>3D 光源</b>（全局设置里的开关，默认开）：角度光源发<b>光锥</b>（张角 = 面板里的总张角），点光源 360° 发<b>整球</b>；光束变成一个方柱。关掉它则退回平面光扇，此时 3D 与 2D 逐点一致，便于对照。<br>
+        &nbsp;&nbsp;3D 里的网格是<b>水平参考面</b>（y=0）+ 一根贯穿的竖直轴；2D 那张平面是竖直的，侧视时正对观众。<br>
+        &nbsp;&nbsp;3D 下“视图模式”“正确亮度”“颜色叠加”会置灰——它们只在 2D 生效。<br>
+        <b>模型：</b> 理想透镜/镜用薄透镜近轴关系；平面镜按镜面反射；<b>圆弧镜与抛物面镜都由两端点 + 拱高定义</b>——圆弧镜半径 R = L²/(8·|拱高|) + |拱高|/2（球面，无严格焦点），抛物面镜焦距 f = L²/(16·拱高)（严格会聚）；折射用 Snell 向量式 + Fresnel + Cauchy 色散；分束镜按透射比分光；光栅用 d·sinθ 多阶衍射；探测器记录光线落点。
+      </div>
+    </div>
+  </div>
+
+  <script src="optics.js"></script>
+  <script src="view3d.js"></script>
+  <script src="app.js"></script>
+</body>
+
+</html>

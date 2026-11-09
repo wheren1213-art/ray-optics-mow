@@ -1,0 +1,3101 @@
+/*
+ * optics.js — 2D 几何光学光线追踪核心引擎
+ * 复刻 ricktu288/ray-optics 中模拟的光学部分（薄透镜/镜、反射、折射、分束、光栅）。
+ * 纯逻辑、无 DOM 依赖，可在浏览器(全局 Optics)与 Node(module.exports) 下使用。
+ *
+ * 坐标约定：与 ray-optics 一致，y 轴向下（屏幕坐标）。光线方向为单位向量 {x,y}。
+ *
+ * 每个元件类型除 create() 外附带 UI 元数据：
+ *   cat       — 所属分类 lightSource|mirror|glass|blocker|other
+ *   more      — 是否收进"更多"折叠区
+ *   passive   — 非光学元件（标注/测量），不参与光线追踪
+ *   placement — 在画布上的放置方式 line|point|centerR|box|axis
+ *   icon      — 工具栏小图标（几何符号，非 emoji）
+ *   label     — 中文名
+ */
+(function (global) {
+  'use strict';
+
+  /* ============================== 向量工具 ==============================
+     z 向上兼容：只有当操作数**带有非零 z** 时才产生 z 分量。
+     这样 2D 场景里所有向量仍是 {x,y}（存档格式、deepEqual、绘制都不变），
+     而 3D 场景里同一套运算自动升维 —— 反射/折射等物理函数因此可以一份代码两用。 */
+  const sub = (a, b) => {
+    const r = { x: a.x - b.x, y: a.y - b.y };
+    if (a.z || b.z) r.z = (a.z || 0) - (b.z || 0);
+    return r;
+  };
+  const add = (a, b) => {
+    const r = { x: a.x + b.x, y: a.y + b.y };
+    if (a.z || b.z) r.z = (a.z || 0) + (b.z || 0);
+    return r;
+  };
+  const mul = (a, s) => {
+    const r = { x: a.x * s, y: a.y * s };
+    if (a.z) r.z = a.z * s;
+    return r;
+  };
+  const dot = (a, b) => a.x * b.x + a.y * b.y + (a.z && b.z ? a.z * b.z : 0);
+  const cross = (a, b) => a.x * b.y - a.y * b.x;   // 2D 标量叉积（方向判定用，勿改）
+  const len = (a) => Math.hypot(a.x, a.y, a.z || 0);
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+  const norm = (a) => {
+    const l = Math.hypot(a.x, a.y, a.z || 0) || 1;
+    const r = { x: a.x / l, y: a.y / l };
+    if (a.z) r.z = a.z / l;
+    return r;
+  };
+  /* --- 真三维算子（2D 代码不会调用，只在 3D 层使用） --- */
+  const cross3 = (a, b) => ({
+    x: (a.y * (b.z || 0)) - ((a.z || 0) * b.y),
+    y: ((a.z || 0) * b.x) - (a.x * (b.z || 0)),
+    z: a.x * b.y - a.y * b.x,
+  });
+  const V3 = (x, y, z) => ({ x, y, z });
+  const perp = (a) => ({ x: -a.y, y: a.x }); // 逆时针 90°（屏幕坐标下视觉为顺时针）
+  const mid = (a, b) => {
+    const r = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (a.z || b.z) r.z = ((a.z || 0) + (b.z || 0)) / 2;
+    return r;
+  };
+  const rotate = (v, ang) => ({
+    x: v.x * Math.cos(ang) - v.y * Math.sin(ang),
+    y: v.x * Math.sin(ang) + v.y * Math.cos(ang),
+  });
+  const EPS = 1e-9;
+
+  /* ===================== 波长 → RGB（移植自 ray-optics） ===================== */
+  function wavelengthToColor(wavelength, brightness, transform) {
+    let r, g, b, spectralIntensity;
+    const VIOLET = 420, BLUE = 460, CYAN = 500, GREEN = 540, YELLOW = 580, RED = 620;
+    if (wavelength >= VIOLET && wavelength < BLUE) {
+      r = -0.5 * (wavelength - BLUE) / (BLUE - VIOLET); g = 0; b = 1;
+    } else if (wavelength >= BLUE && wavelength < CYAN) {
+      r = 0; g = (wavelength - BLUE) / (CYAN - BLUE); b = 1;
+    } else if (wavelength >= CYAN && wavelength < GREEN) {
+      r = 0; g = 1; b = -(wavelength - GREEN) / (GREEN - CYAN);
+    } else if (wavelength >= GREEN && wavelength < YELLOW) {
+      r = (wavelength - GREEN) / (YELLOW - GREEN); g = 1; b = 0;
+    } else if (wavelength >= YELLOW && wavelength < RED) {
+      r = 1; g = -(wavelength - RED) / (RED - YELLOW); b = 0;
+    } else {
+      r = 1; g = 0; b = 0;
+    }
+    if (wavelength > RED) {
+      spectralIntensity = (700 - wavelength) / (700 - RED);
+    } else if (wavelength < VIOLET) {
+      spectralIntensity = (wavelength - 380) / (VIOLET - 380);
+    } else {
+      spectralIntensity = 1;
+    }
+    r *= spectralIntensity * brightness;
+    g *= spectralIntensity * brightness;
+    b *= spectralIntensity * brightness;
+    if (transform) { r = 1 - Math.exp(-r); g = 1 - Math.exp(-g); b = 1 - Math.exp(-b); }
+    return [r, g, b];
+  }
+
+  /* ===================== 几何求交 ===================== */
+
+  function intersectSegment(origin, dir, A, B) {
+    const e = sub(B, A);
+    const denom = dir.x * e.y - dir.y * e.x;
+    if (Math.abs(denom) < EPS) return null;
+    const diff = sub(A, origin);
+    const t = (diff.x * e.y - diff.y * e.x) / denom;
+    const u = (diff.x * dir.y - diff.y * dir.x) / denom;
+    if (t <= EPS || u < -EPS || u > 1 + EPS) return null;
+    const point = add(origin, mul(dir, t));
+    const normal = norm(perp(e));
+    return { t, u, point, normal };
+  }
+
+  function intersectLine(origin, dir, A, B) {
+    const e = sub(B, A);
+    const denom = dir.x * e.y - dir.y * e.x;
+    if (Math.abs(denom) < EPS) return null;
+    const diff = sub(A, origin);
+    const t = (diff.x * e.y - diff.y * e.x) / denom;
+    if (t <= EPS) return null;
+    const point = add(origin, mul(dir, t));
+    const normal = norm(perp(e));
+    return { t, point, normal };
+  }
+
+  function intersectPolyline(origin, dir, pts) {
+    let best = null;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const h = intersectSegment(origin, dir, pts[i], pts[i + 1]);
+      if (h && (!best || h.t < best.t)) best = h;
+    }
+    return best;
+  }
+
+  function intersectPolygon(origin, dir, verts) {
+    return intersectPolyline(origin, dir, verts.concat([verts[0]]));
+  }
+
+  function pointInPolygon(p, verts) {
+    let inside = false;
+    for (let i = 0, j = verts.length - 1; i < verts.length; j = i++) {
+      const a = verts[i], b = verts[j];
+      if (((a.y > p.y) !== (b.y > p.y)) &&
+        (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)) inside = !inside;
+    }
+    return inside;
+  }
+
+  function intersectArc(origin, dir, c, R, a1, a2, ccw) {
+    const f = sub(origin, c);
+    const b = 2 * dot(f, dir);
+    const cc = dot(f, f) - R * R;
+    const disc = b * b - 4 * cc;
+    if (disc < 0) return null;
+    const sq = Math.sqrt(disc);
+    const t1 = (-b - sq) / 2, t2 = (-b + sq) / 2;
+    const cand = [t1, t2].filter((t) => t > EPS).sort((x, y) => x - y);
+    const full = (a2 - a1) >= 2 * Math.PI - 1e-6; // 整圆：跳过角度范围判定
+    for (const t of cand) {
+      const point = add(origin, mul(dir, t));
+      const normal = norm(sub(point, c));
+      if (full) return { t, point, normal };
+      let ang = Math.atan2(point.y - c.y, point.x - c.x);
+      if (angleInArc(ang, a1, a2, ccw)) {
+        return { t, point, normal };
+      }
+    }
+    return null;
+  }
+
+  /* ---------- 抛物面镜：几何定义（求交与绘制共用，保证完全一致） ---------- */
+  // 顶点 p1、焦点 p2，轴 t = norm(p2-p1)，焦距 f = |p2-p1|，
+  // 局部系：X 沿轴（顶点为 0），Y 沿横向；镜面 y² = 4fX，|Y| ≤ aperture。
+  /* ---- 抛物面：由「两端点 + 拱高」定义（与 phydemo 的曲线定义一致） ----
+     给定两端点 A=p1、B=p2 与弦中点处的有符号拱高 bulge=h，抛物面被唯一确定：
+       · 顶点 V = 弦中点 M + nC·h      （nC 为弦法向）
+       · 开口方向 axis = -sign(h)·nC   （从顶点指向弦）
+       · 弦所在处 x = |h|，横向半宽 = L/2，由 y²=4fx ⇒ f = L² / (16|h|)
+     于是「口径由两端点决定、弯曲程度由 h 决定」，且仍是严格抛物线（完美聚焦）。 */
+  // 曲线类元件的「第三点」：p3 为唯一真相（自由点），bulge 只是派生量。
+  // 有 p3 就用 p3 到弦的有符号垂距当拱高，否则退回 bulge（旧场景兼容）。
+  function curveApexOf(obj) {
+    if (obj.p3 && isFinite(obj.p3.x) && isFinite(obj.p3.y) && obj.p1 && obj.p2) {
+      const L = Math.max(1e-6, dist(obj.p1, obj.p2));
+      const nC = perp(mul(sub(obj.p2, obj.p1), 1 / L));
+      return { p3: obj.p3, h: dot(sub(obj.p3, mid(obj.p1, obj.p2)), nC), hasP3: true };
+    }
+    return { p3: null, h: obj.bulge ?? 60, hasP3: false };
+  }
+
+  function parabolaFrame(obj) {
+    const A = obj.p1, B = obj.p2;
+    const L = Math.max(1e-6, dist(A, B));
+    const dirC = norm(sub(B, A));          // 弦方向
+    const nC = perp(dirC);                 // 弦法向
+    const M = mid(A, B);
+    const h = curveApexOf(obj).h;
+    const g = Math.max(1e-6, Math.abs(h));
+    const V = add(M, mul(nC, h));          // 顶点
+    const axis = mul(nC, h >= 0 ? -1 : 1); // 开口方向
+    const lateral = perp(axis);
+    const f = (L * L) / (16 * g);          // 焦距（推导见上）
+    return { A, B, L, M, dirC, nC, h, g, V, axis, lateral, f };
+  }
+
+  // 局部坐标：x 沿开口方向（0=顶点，g=弦），y 沿横向（±L/2 = 两端点）
+  function parabolaPoint(obj, Y) {
+    const { V, axis, lateral, f } = parabolaFrame(obj);
+    const X = (Y * Y) / (4 * f);
+    return add(V, add(mul(axis, X), mul(lateral, Y)));
+  }
+
+  // 采样点：一端 → 顶点 → 另一端，与求交、命中共用同一套几何
+  function parabolaPoints(obj, n) {
+    const { L } = parabolaFrame(obj);
+    const N = n || 48;
+    const pts = [];
+    for (let i = 0; i <= N; i++) pts.push(parabolaPoint(obj, -L / 2 + (L * i) / N));
+    return pts;
+  }
+
+  function intersectParabola(obj, o, d) {
+    const { V, axis, lateral, f, L } = parabolaFrame(obj);
+    const O = sub(o, V);
+    const Px = dot(O, axis), Py = dot(O, lateral);
+    const Dx = dot(d, axis), Dy = dot(d, lateral);
+    const A = Dy * Dy, B = 2 * (Py * Dy - 2 * f * Dx), C = Py * Py - 4 * f * Px;
+    let cand = [];
+    if (Math.abs(A) < EPS) {
+      if (Math.abs(B) < EPS) return null;
+      const tt = -C / B;
+      if (tt > EPS) cand = [tt];
+    } else {
+      const disc = B * B - 4 * A * C;
+      if (disc >= 0) {
+        const sq = Math.sqrt(disc);
+        cand = [(-B - sq) / (2 * A), (-B + sq) / (2 * A)].filter((x) => x > EPS);
+      }
+    }
+    cand.sort((a, b) => a - b);
+    const halfAp = L / 2 + 1e-9;
+    for (const tt of cand) {
+      const point = add(o, mul(d, tt));
+      const local = sub(point, V);
+      const X = dot(local, axis), Y = dot(local, lateral);
+      if (X < -1e-9) continue;                  // 抛物面只在顶点前方存在
+      if (Math.abs(Y) > halfAp) continue;       // 超出两端点：镜面到此为止
+      // 法线 ∝ (-2f, Y)，必须用局部基 axis/lateral 组合回世界坐标
+      let n = norm(add(mul(axis, -2 * f), mul(lateral, Y)));
+      if (dot(d, n) > 0) n = mul(n, -1);
+      return { t: tt, point, normal: n };
+    }
+    return null;
+  }
+
+  /* ---- 圆弧镜：由「两端点 + 拱高」定义（与抛物面镜完全同一套操作逻辑） ----
+     两端点 A=p1、B=p2，弦长 L，弦中点处的有符号拱高 h=bulge。
+     过 A、B 且拱高为 h 的圆唯一确定：
+       半径  R = L²/(8|h|) + |h|/2
+       圆心  C = M + nC·(h − sign(h)·R)   （恒在弦的中垂线上）
+     弧从 A 经 P = M + nC·h 到 B，|h| ≤ L/2 时不超过半圆。
+     求交、绘制、命中都用这一份几何，不会再出现"画的和算的不一致"。 */
+  /* ---- 圆弧：支持两种定义 ----
+     A) 三点 p1 / p3 / p2（p3 是弧上一点，方向自由 —— 与原版 ArcMirror 一致）
+     B) 两端点 p1/p2 + 拱高 bulge（旧数据 / 快速拖动用，等价于 p3 落在弦法向上）
+     两者都归一到同一套圆心 C / 半径 R / 角度区间，绘制、求交、命中共用。 */
+  function arcFrame(obj) {
+    const A = obj.p1, B = obj.p2;
+    const L = Math.max(1e-6, dist(A, B));
+    const dirC = norm(sub(B, A));
+    const nC = perp(dirC);
+    const M = mid(A, B);
+
+    let C, R, P, flat = false, h = 0;
+    if (obj.p3 && isFinite(obj.p3.x) && isFinite(obj.p3.y)) {
+      P = obj.p3;
+      const circ = threePointCircle(A, P, B);
+      if (circ) { C = circ.c; R = circ.R; }
+      else { flat = true; C = M; R = Infinity; }      // 三点共线 → 退化为直线
+      h = dot(sub(P, M), nC);
+    } else {
+      h = obj.bulge ?? 60;
+      const g = Math.max(0.5, Math.abs(h));
+      R = (L * L) / (8 * g) + g / 2;
+      const sg = h >= 0 ? 1 : -1;
+      C = add(M, mul(nC, h - sg * R));
+      P = add(M, mul(nC, h));                          // 弧顶
+    }
+
+    let a1 = 0, a2 = 0, am = 0, inc = true, sweep = 0;
+    if (!flat) {
+      a1 = Math.atan2(A.y - C.y, A.x - C.x);
+      a2 = Math.atan2(B.y - C.y, B.x - C.x);
+      am = Math.atan2(P.y - C.y, P.x - C.x);
+      const TAU = Math.PI * 2;
+      const nmod = (x) => { let v = x % TAU; if (v < 0) v += TAU; return v; };
+      const sPlus = nmod(a2 - a1);            // 角度递增（atan2 方向）从 A 到 B 的跨度
+      inc = nmod(am - a1) < sPlus;            // 递增方向经过弧顶
+      sweep = inc ? sPlus : -(nmod(a1 - a2));
+    }
+    const g = Math.max(0, Math.abs(h));
+    return { A, B, L, dirC, nC, M, h, g, R, C, P, a1, a2, am, inc, sweep, flat };
+  }
+
+  function arcPoint(obj, u) {
+    const fr = arcFrame(obj);
+    if (fr.flat) return add(fr.A, mul(sub(fr.B, fr.A), u));   // 共线：直线
+    const ang = fr.a1 + fr.sweep * u;
+    return add(fr.C, { x: fr.R * Math.cos(ang), y: fr.R * Math.sin(ang) });
+  }
+
+  // 采样点：A → 弧顶 → B（命中判定、包围盒与绘制同源）
+  function arcPoints(obj, n) {
+    const N = n || 48;
+    const pts = [];
+    for (let i = 0; i <= N; i++) pts.push(arcPoint(obj, i / N));
+    return pts;
+  }
+
+  function intersectArcMirror(obj, o, d) {
+    const fr = arcFrame(obj);
+    if (fr.flat) return intersectSegment(o, d, fr.A, fr.B);   // 三点共线 → 直线镜
+    const f = sub(o, fr.C);
+    const b = 2 * dot(f, d);
+    const cc = dot(f, f) - fr.R * fr.R;
+    const disc = b * b - 4 * cc;
+    if (disc < 0) return null;
+    const sq = Math.sqrt(disc);
+    const cand = [(-b - sq) / 2, (-b + sq) / 2].filter((t) => t > EPS).sort((x, y) => x - y);
+    for (const tt of cand) {
+      const point = add(o, mul(d, tt));
+      const ang = Math.atan2(point.y - fr.C.y, point.x - fr.C.x);
+      if (!angleInArc(ang, fr.a1, fr.a2, fr.inc)) continue;  // 弧段之外：不属于镜面
+      let n = norm(sub(point, fr.C));
+      if (dot(d, n) > 0) n = mul(n, -1);
+      return { t: tt, point, normal: n };
+    }
+    return null;
+  }
+
+  function angleInArc(ang, a1, a2, ccw) {
+    const TAU = Math.PI * 2;
+    let s = ((a1 % TAU) + TAU) % TAU;
+    let e = ((a2 % TAU) + TAU) % TAU;
+    let x = ((ang % TAU) + TAU) % TAU;
+    if (ccw) {
+      if (e < s) e += TAU;
+      if (x < s) x += TAU;
+      return x >= s && x <= e;
+    } else {
+      if (e > s) e -= TAU;
+      if (x > s) x -= TAU;
+      return x <= s && x >= e;
+    }
+  }
+
+  /* ===================== 通用路径：线段 + 圆弧 =====================
+     顶点数组 verts = [{x, y, arc?}]，按顺序闭合。
+     语义与原版一致：verts[i].arc === true 表示「verts[i-1] → verts[i] → verts[i+1]
+     是一段经过 verts[i] 的圆弧」，此时 verts[i] 是弧中点而不是拐角。
+     于是「多边形玻璃块（某些边做成圆弧）」与「球面透镜（两条球面）」共用同一套
+     求交 / 内外判定 / 绘制，避免各写一份。 */
+  const _segCache = new WeakMap();   // obj -> {sig, segs}
+
+  // 三点定圆；共线时返回 null
+  function threePointCircle(A, B, C) {
+    const d = 2 * (A.x * (B.y - C.y) + B.x * (C.y - A.y) + C.x * (A.y - B.y));
+    if (Math.abs(d) < 1e-9) return null;
+    const a2 = A.x * A.x + A.y * A.y, b2 = B.x * B.x + B.y * B.y, c2 = C.x * C.x + C.y * C.y;
+    const cx = (a2 * (B.y - C.y) + b2 * (C.y - A.y) + c2 * (A.y - B.y)) / d;
+    const cy = (a2 * (C.x - B.x) + b2 * (A.x - C.x) + c2 * (B.x - A.x)) / d;
+    const ctr = { x: cx, y: cy };
+    return { c: ctr, R: dist(ctr, A) };
+  }
+
+  // 由「起点 / 弧中点 / 终点」得到 intersectArc 需要的角度区间
+  function arcRange3(c, A, M, B) {
+    const TAU = Math.PI * 2;
+    const nm = (x) => { let v = x % TAU; if (v < 0) v += TAU; return v; };
+    const a1 = Math.atan2(A.y - c.y, A.x - c.x);
+    const a2 = Math.atan2(B.y - c.y, B.x - c.x);
+    const am = Math.atan2(M.y - c.y, M.x - c.x);
+    const inc = nm(am - a1) < nm(a2 - a1);
+    return { a1, a2, ccw: inc };
+  }
+
+  /* 对每个 i，若 verts[i].arc 为真，说明 i 是弧中点：边是从 i-1 到 i+1 的圆弧；
+     其余相邻点之间是直线段。两者合起来构成完整闭合路径。 */
+  function buildPathSegments(verts) {
+    const n = verts.length;
+    const segs = [];
+    if (n < 2) return segs;
+    if (n === 2) {
+      segs.push({ kind: 'line', a: pt(verts[0]), b: pt(verts[1]) });
+      return segs;
+    }
+    const arcSet = new Set();
+    for (let i = 0; i < n; i++) if (verts[i].arc) arcSet.add(i);
+    const pushArc = (i0, iMid, i1) => {
+      const pA = verts[(i0 + n) % n], M = verts[iMid], pB = verts[(i1 + n) % n];
+      const circ = threePointCircle(pA, M, pB);
+      if (!circ) { segs.push({ kind: 'line', a: pt(pA), b: pt(pB) }); return; }
+      const rg = arcRange3(circ.c, pA, M, pB);
+      segs.push({ kind: 'arc', a: pt(pA), b: pt(pB), center: circ.c, R: circ.R, a1: rg.a1, a2: rg.a2, ccw: rg.ccw, mid: pt(M) });
+    };
+    // 按顶点顺序遍历，保证段与段首尾相接（填充/描边都依赖这个顺序）
+    for (let i = 0; i < n; i++) {
+      if (arcSet.has(i)) continue;                 // 弧中点没有自己的出边
+      const j = (i + 1) % n;
+      if (arcSet.has(j)) {
+        if (arcSet.has((j + 1) % n)) {             // 两个相邻弧中点：退化，按直线处理
+          segs.push({ kind: 'line', a: pt(verts[i]), b: pt(verts[j]) });
+        } else {
+          pushArc(i, j, (j + 1) % n);
+        }
+      } else {
+        segs.push({ kind: 'line', a: pt(verts[i]), b: pt(verts[j]) });
+      }
+    }
+    return segs;
+  }
+  function pt(p) { return { x: p.x, y: p.y }; }
+
+  function vertsSignature(verts) {
+    let s = '';
+    for (const v of verts) s += (Math.round(v.x * 1000) / 1000) + ',' + (Math.round(v.y * 1000) / 1000) + ',' + (v.arc ? 1 : 0) + ';';
+    return s;
+  }
+
+  // 带缓存取段（同一帧内被每条射线反复调用，避免每束光线都重算圆）
+  function getPathSegments(obj) {
+    const key = obj.verts || obj.path;
+    if (!key || !key.length) return [];
+    return cachedSegments(obj, key);
+  }
+
+  function cachedSegments(obj, verts) {
+    const sig = vertsSignature(verts);
+    const hit = _segCache.get(obj);
+    if (hit && hit.sig === sig) return hit.segs;
+    const segs = buildPathSegments(verts);
+    _segCache.set(obj, { sig, segs });
+    return segs;
+  }
+
+  function intersectPath(obj, origin, dir, verts) {
+    const segs = verts ? cachedSegments(obj, verts) : getPathSegments(obj);
+    let best = null;
+    for (const s of segs) {
+      let h;
+      if (s.kind === 'line') h = intersectSegment(origin, dir, s.a, s.b);
+      else h = intersectArc(origin, dir, s.center, s.R, s.a1, s.a2, s.ccw);
+      if (h && (!best || h.t < best.t)) best = { t: h.t, u: h.u, point: h.point, normal: h.normal, seg: s };
+    }
+    return best;
+  }
+
+  // 圆弧采样（绘制 / 内外判定用），每段按角度均分
+  function arcSamplePoints(seg, n) {
+    const pts = [];
+    const TAU = Math.PI * 2;
+    let span = seg.a2 - seg.a1;
+    if (seg.ccw) { while (span < 0) span += TAU; }
+    else { while (span > 0) span -= TAU; }
+    for (let i = 0; i <= n; i++) {
+      const a = seg.a1 + span * (i / n);
+      pts.push({ x: seg.center.x + seg.R * Math.cos(a), y: seg.center.y + seg.R * Math.sin(a) });
+    }
+    return pts;
+  }
+
+  const ARC_DRAW_STEPS = 28;
+  function pathPolyline(verts) {
+    const segs = buildPathSegments(verts);
+    const out = [];
+    for (const s of segs) {
+      const ps = s.kind === 'line' ? [s.a, s.b] : arcSamplePoints(s, ARC_DRAW_STEPS);
+      for (let i = (out.length ? 1 : 0); i < ps.length; i++) out.push(ps[i]);
+    }
+    return out;
+  }
+
+  // 内外判定必须用「精确的段」而不是折线近似：
+  // 折线把圆弧弦化后，弦与真圆弧之间有 ~R(1-cos(θ/2)) 的缝隙（默认参数下约 0.01），
+  // 而入射判定用的探测点只回溯 1e-4，落在缝隙里就会把「玻璃内」误判成「玻璃外」，
+  // 折射率比取反，出射光反而发散。这里直接对线段/圆弧做射线计数。
+  function pointInPath(p, verts, obj) {
+    if (!verts || verts.length < 3) return false;
+    const segs = obj ? cachedSegments(obj, verts) : buildPathSegments(verts);
+    return pointInSegments(p, segs);
+  }
+
+  // 射线计数：方向取一个非轴对齐的斜率，避免恰好穿过顶点造成重复计数
+  const PIN_DIR = { x: 1, y: 0.41421356237309503 };
+  function pointInSegments(p, segs) {
+    let inside = false;
+    for (const s of segs) {
+      const h = s.kind === 'line'
+        ? intersectSegment(p, PIN_DIR, s.a, s.b)
+        : intersectArc(p, PIN_DIR, s.center, s.R, s.a1, s.a2, s.ccw);
+      if (h) inside = !inside;
+    }
+    return inside;
+  }
+
+  /* ===================== 曲线采样（自定义/球面镜、透镜轮廓） ===================== */
+  function quadBezier(p0, p1, p2, n) {
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, a = 1 - t;
+      pts.push({
+        x: a * a * p0.x + 2 * a * t * p1.x + t * t * p2.x,
+        y: a * a * p0.y + 2 * a * t * p1.y + t * t * p2.y,
+      });
+    }
+    return pts;
+  }
+
+  // 自定义镜/玻璃：由 p1→p2 与垂直凸起 bulge 构造的二次贝塞尔折线（旧模型，保留兼容）
+  function buildCurvePts(o, n) {
+    n = n || 14;
+    const t = norm(sub(o.p2, o.p1));
+    const nrm = perp(t);
+    const ctrl = add(mid(o.p1, o.p2), mul(nrm, 2 * (o.bulge ?? 40)));
+    return quadBezier(o.p1, ctrl, o.p2, n);
+  }
+
+  /* ---- 自定义镜/玻璃：y = f(x) ----
+     x 沿 p1→p2 归一化到 [-1, 1]，y 以半弦长 L/2 为单位，即
+       世界点 = p1 + dir1·(ix) + dir2·(f(scaled_x)·L/2)
+     与原版 CustomMirror / CustomGlass 的坐标约定完全一致，同一个 f(x) 两边通用。 */
+  const _fnCache = new WeakMap();    // obj -> {sig, pts}
+
+  function fnCurvePoints(o) {
+    const sig = [o.p1.x, o.p1.y, o.p2.x, o.p2.y, o.eqn || '', o.sampleStep ?? 3].join('|');
+    const hit = _fnCache.get(o);
+    if (hit && hit.sig === sig) return hit.pts;
+    const pts = [];
+    const L = Math.max(1e-6, dist(o.p1, o.p2));
+    const dir1 = norm(sub(o.p2, o.p1));
+    const dir2 = perp(dir1);
+    const x0 = L / 2;
+    const step = Math.max(0.5, o.sampleStep ?? 3);       // 世界单位/段
+    const N = Math.max(8, Math.min(1600, Math.round(L / step)));
+    let fn;
+    try { fn = compileExpr(o.eqn || '0'); }
+    catch (e) { o._curveError = 'f(x)：' + e.message; _fnCache.set(o, { sig, pts }); return pts; }
+    let bad = null;
+    for (let i = 0; i <= N; i++) {
+      const ix = (i / N) * L;
+      const sx = (2 * (ix - x0)) / L;
+      let sy;
+      try { sy = fn({ x: sx }); } catch (e) { bad = e.message; continue; }
+      if (!isFinite(sy)) { bad = '结果不是有限数值'; continue; }
+      const y = sy * L / 2;
+      pts.push({ x: o.p1.x + dir1.x * ix + dir2.x * y, y: o.p1.y + dir1.y * ix + dir2.y * y });
+    }
+    o._curveError = (!pts.length && bad) ? ('f(x)：' + bad) : null;
+    _fnCache.set(o, { sig, pts });
+    return pts;
+  }
+
+  // 曲线 + 弦 → 闭合多边形（自定义玻璃用）
+  function fnCurveVerts(o) {
+    const pts = fnCurvePoints(o);
+    return pts.concat([{ x: o.p1.x, y: o.p1.y }]);
+  }
+
+  /* ---- 参数曲线：pieces = [{eqnX, eqnY, tMin, tMax, tStep}] ---- */
+  const _paramCache = new WeakMap();
+
+  function paramCurvePoints(o) {
+    const sig = JSON.stringify(o.pieces || []) + '|' + JSON.stringify(o.origin || {});
+    const hit = _paramCache.get(o);
+    if (hit && hit.sig === sig) return hit.pts;
+    const origin = o.origin || { x: 0, y: 0 };
+    const pts = [];
+    let err = null;
+    for (const pc of (o.pieces || [])) {
+      const tMin = pc.tMin ?? 0, tMax = pc.tMax ?? (2 * Math.PI);
+      const step = pc.tStep > 1e-9 ? pc.tStep : 0.01;
+      const N = Math.max(2, Math.min(3000, Math.ceil(Math.abs(tMax - tMin) / step)));
+      let fx, fy;
+      try {
+        fx = compileExpr(pc.eqnX || '0');
+        fy = compileExpr(pc.eqnY || '0');
+      } catch (e) { err = e.message; continue; }
+      for (let i = 0; i <= N; i++) {
+        const t = tMin + (tMax - tMin) * (i / N);
+        try {
+          const x = fx({ t }), y = fy({ t });
+          if (!isFinite(x) || !isFinite(y)) { err = '结果不是有限数值'; continue; }
+          pts.push({ x: origin.x + x, y: origin.y + y });
+        } catch (e) { err = e.message; }
+      }
+    }
+    o._curveError = (!pts.length && err) ? ('参数方程：' + err) : null;
+    _paramCache.set(o, { sig, pts });
+    return pts;
+  }
+
+  function paramCurveVerts(o) {
+    const pts = paramCurvePoints(o);
+    if (pts.length > 2) {
+      const a = pts[0], b = pts[pts.length - 1];
+      if (dist(a, b) > 1e-6) return pts;             // 未闭合也按闭合处理，交给 warning
+    }
+    return pts;
+  }
+
+  // 球面透镜轮廓：p1→p2 为光轴，两端各一条凸起弧（贝塞尔）围成闭合多边形（旧模型，保留兼容）
+  function buildLensVerts(o) {
+    if (o.verts && o.verts.length > 2) return o.verts;
+    const t = norm(sub(o.p2, o.p1));
+    const n = perp(t);
+    const L = dist(o.p1, o.p2);
+    const c = mid(o.p1, o.p2);
+    const hF = o.heightF ?? 0.35 * L;
+    const hB = o.heightB ?? 0.35 * L;
+    const cF = add(c, mul(n, 2 * hF));
+    const cB = add(c, mul(n, -2 * hB));
+    const top = quadBezier(o.p1, cF, o.p2, 18);
+    const bot = quadBezier(o.p2, cB, o.p1, 18);
+    return top.concat(bot.slice(1));
+  }
+
+  /* ===================== 元件交互（光学作用） ===================== */
+
+  function forwardNormal(t, u, e3) {
+    // 3D（元件带平面法向）时，光轴取「元件平面内、垂直于口径方向」的向量
+    const n = e3 ? norm(cross3(t, e3)) : perp(t);
+    return dot(u, n) > 0 ? n : mul(n, -1);
+  }
+
+  /* ---------- 偏振：Stokes 四参量 ----------
+     旧实现只有 bs/bp 两个标量（s、p 两个通道的功率），能表达「部分偏振的 s/p 配比」，
+     但表达不了**相位** —— 于是波片、圆偏振、检偏扫描都做不了。这里换成 Stokes 四参量
+        S = [S0, S1, S2, S3]（都是功率量纲）
+        S0 = 总功率
+        S1 = 面内(e1) − 面外(e2)
+        S2 = +45° − −45°
+        S3 = 右旋 − 左旋
+        DoP = √(S1²+S2²+S3²) / S0
+     自然光 = [P,0,0,0]，所以偏振片按 Malus 减半、圆偏振、部分偏振全都自洽。
+
+     参考基由 polBasis(dir) **按方向唯一确定**，不是随手挑的：
+        e1 = 世界竖直轴投影到光线垂面（光在竖直面内时它就是"面内"方向，传统 p）
+        e2 = dir × e1（2D 里恰好是 +z，即纸面外方向，传统 s）
+     方向一变（反射/折射），参考基跟着变，所以任何改变方向的元件都必须做基旋转
+     （polDirRot / polApply），否则 S1、S2 会挂到错的参考系上。
+
+     兼容性：bs/bp 仍然保留，但降级为派生量 —— bs=(S0−S1)/2、bp=(S0+S1)/2。
+     一条 2D 光线的 S1 就对应"面内 vs 纸面外"，所以旧语义逐位不变。 */
+
+  function polBasis(d) {
+    const dd = norm(d);
+    const up = { x: 0, y: 1, z: 0 };
+    let e1 = sub(up, mul(dd, dot(up, dd)));
+    if (len(e1) < 1e-7) e1 = sub({ x: 1, y: 0, z: 0 }, mul(dd, dd.x || 0));
+    e1 = norm(e1);
+    return { e1, e2: norm(cross3(dd, e1)) };
+  }
+
+  // 把 Stokes 表示到「e1 转过 psi 的新基」下（S1/S2 转 2psi，手性 S3 不变）
+  function polRot(S, psi) {
+    const c = Math.cos(2 * psi), s = Math.sin(2 * psi);
+    return [S[0], S[1] * c + S[2] * s, S[2] * c - S[1] * s, S[3]];
+  }
+
+  // 方向从 d0 变到 d1 而**物理偏振态不变**时，S 在新参考基下的表示
+  function polDirRot(S, d0, d1) {
+    const dd1 = norm(d1);
+    const B0 = polBasis(d0), B1 = polBasis(dd1);
+    let p = sub(B1.e1, mul(dd1, dot(B1.e1, dd1)));
+    if (len(p) < 1e-7) return S;
+    p = norm(p);
+    return polRot(S, Math.atan2(dot(p, B0.e2), dot(p, B0.e1)));
+  }
+
+  // Stokes → 总功率 / 偏振度 / 方位角(相对 e1) / 椭圆率
+  function polInfo(S) {
+    const s0 = Math.max(0, S[0]);
+    const d = Math.hypot(S[1], S[2], S[3]);
+    const dop = s0 > 1e-12 ? Math.min(1, d / s0) : 0;
+    const az = 0.5 * Math.atan2(S[2], S[1]);
+    const ell = dop > 1e-9 ? 0.5 * Math.asin(Math.max(-1, Math.min(1, S[3] / (s0 * dop)))) : 0;
+    return { s0, dop, az, ell, s1: S[1], s2: S[2], s3: S[3] };
+  }
+
+  /* 偏振着色：把 Stokes 折算成一个颜色，用来「看见」偏振方向。
+     约定（用户指定）：P（面内，方位角 0°）= 红；S（垂直纸面，±90°）= 蓝。
+     方位角 θ ∈ [0°,180°) 走 红(0)→黄绿(30)→绿(45)→青(67)→蓝(90)→紫(112)→品红(135)→红(180)，
+     一圈闭合，所以「同一偏振方向永远同一颜色」，与光线朝哪边飞无关。
+     注意 polInfo 给的 az 落在 (−90°,90°]，az<0 的那一半换成 θ=az+180，才与 az>0 接得上。
+     非偏振（DoP=0）没有方位角可言，按 DoP 去饱和 → 灰白；圆偏振（|椭圆率|≥30°）给专属色：
+     右旋品红(300°)、左旋青(168°)，否则圆偏振会全部挤在 az=0 的红色上。 */
+  function hslToRgb(h, s, l) {
+    const hh = ((h % 360) + 360) % 360 / 360;
+    if (s <= 0) { const v = Math.round(l * 255); return [v, v, v]; }
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    const f = (t) => {
+      let x = ((t % 1) + 1) % 1;
+      if (x < 1 / 6) return p + (q - p) * 6 * x;
+      if (x < 1 / 2) return q;
+      if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
+      return p;
+    };
+    return [Math.round(f(hh + 1 / 3) * 255), Math.round(f(hh) * 255), Math.round(f(hh - 1 / 3) * 255)];
+  }
+
+  function polColorOf(S) {
+    const info = polInfo(S || [0, 0, 0, 0]);
+    const dop = info.dop;
+    const azd = info.az * 180 / Math.PI;              // (−90, 90]
+    const ellD = info.ell * 180 / Math.PI;            // ±45 = 纯圆偏振
+    let hue, kind;
+    if (Math.abs(ellD) >= 30 && dop > 0.3) {
+      hue = ellD > 0 ? 300 : 168;                     // 右旋品红 / 左旋青
+      kind = 'circular';
+    } else {
+      const th = azd >= 0 ? azd : azd + 180;          // 归到 [0°,180°)
+      hue = th <= 90 ? th / 90 * 240 : 240 + (th - 90) / 90 * 120;
+      kind = dop < 0.02 ? 'unpolarized' : 'linear';
+    }
+    // 饱和度跟着 DoP 走：完全非偏振 → 近中性灰，完全偏振 → 纯色
+    const sat = kind === 'unpolarized' ? 0.06 : 0.10 + 0.90 * Math.min(1, Math.max(0, dop));
+    /* 明度再区分一下：圆偏振（品红/青）与 135°/45° 线偏振撞色相，
+       把圆偏振提亮到 0.66、非偏振提到 0.68，同色系也能一眼看出不是线偏振。 */
+    const lum = kind === 'circular' ? 0.66 : kind === 'unpolarized' ? 0.68 : 0.5;
+    return {
+      h: hue, s: sat, l: lum, rgb: hslToRgb(hue, sat, lum),
+      dop, az: azd, ell: ellD, kind,
+    };
+  }
+
+  /* 在 (sHat, pHat) 基下施加一个 Jones 2×2 对应的 4×4 Mueller。
+     sHat 必须与 d0、d1 都垂直（反射/折射时取入射面的 s 方向即可）：
+     这样「p 基向量在反射后自然反号」这件事由两端的基旋转自动处理，
+     Jones 矩阵里就按正常约定写 rs/rp、ts/tp，不必手工补符号。 */
+  function polApply(S, d0, d1, sHat, mu) {
+    const sh = norm(sHat);
+    const T = polRot(S, polAngleOf(d0, sh));
+    const out = [0, 0, 0, 0];
+    for (let i = 0; i < 4; i++) {
+      let v = 0;
+      for (let j = 0; j < 4; j++) v += mu[i * 4 + j] * T[j];
+      out[i] = v;
+    }
+    return polRot(out, -polAngleOf(d1, sh));
+  }
+
+  // sHat 在 d 的参考基 (e1,e2) 下的有符号角
+  function polAngleOf(d, a) {
+    const B = polBasis(d);
+    return Math.atan2(dot(a, B.e2), dot(a, B.e1));
+  }
+
+  // 对角 Jones diag(a,b)（a、b 实数）的 Mueller
+  function muDiag(a, b) {
+    const A = a * a, B = b * b, m = (A + B) / 2, d = (A - B) / 2, x = a * b;
+    return [m, d, 0, 0, d, m, 0, 0, 0, 0, x, 0, 0, 0, 0, x];
+  }
+
+  // 波片（快轴为第一基向量，相位差 delta）的 Mueller
+  function muRetard(delta) {
+    const c = Math.cos(delta), s = Math.sin(delta);
+    return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, c, s, 0, 0, -s, c];
+  }
+
+  // 入射面的 s 方向：d × n（退化成正入射时取参考基的 e2，也就是 2D 的 +z）
+  function incidentS(d, n) {
+    const s = cross3(norm(d), norm(n));
+    if (len(s) < 1e-7) { const B = polBasis(d); return B.e2; }
+    return norm(s);
+  }
+
+  function polWeights(mode) {
+    if (mode === 's') return { s: 1, p: 0 };
+    if (mode === 'p') return { s: 0, p: 1 };
+    return { s: 0.5, p: 0.5 };          // 未偏振（默认）
+  }
+
+  // 光源的偏振态。polAngle 是相对 e1（2D 里就是面内方向）的线偏振方位角
+  function sourceStokes(obj, dir, b) {
+    const mode = (obj && obj.polarization) || 'unpolarized';
+    if (mode === 'unpolarized') return [b, 0, 0, 0];
+    if (mode === 'circular') return [b, 0, 0, (obj.polHand === 'left' ? -1 : 1) * b];
+    /* polAngle 现在对 s / p 也生效（叠加在基准方向上）：
+         p = 0° 起、s = 90° 起，再各加 polAngle。
+       这样"先选 s，再微调 10°"能表达任意线偏振方向，
+       而不必为了一个角度去换算成"线偏振（按角度）"模式。默认 0 时行为与旧版一致。 */
+    const off = ((obj && obj.polAngle) || 0) * Math.PI / 180;
+    let th;
+    if (mode === 's') th = Math.PI / 2 + off;
+    else if (mode === 'p') th = off;
+    else th = off;                                            // linear（按角度）
+    return [b, b * Math.cos(2 * th), b * Math.sin(2 * th), 0];
+  }
+
+  function raySP(ray) {
+    const b = ray.brightness ?? 0;
+    return {
+      s: ray.bs !== undefined ? ray.bs : b * 0.5,
+      p: ray.bp !== undefined ? ray.bp : b * 0.5,
+    };
+  }
+
+  // Stokes → 沿 e1 / e2 两个分量的功率（bs = e2 = 2D 的纸面外，bp = e1 = 面内）
+  function spOfS(S) {
+    const b = Math.max(0, S[0]);
+    return { s: Math.max(0, (b - S[1]) / 2), p: Math.max(0, (b + S[1]) / 2) };
+  }
+
+  // 由元件的 polarization 字段得到 s/p 权重
+  function sourceSP(obj, brightness) {
+    const w = polWeights(obj.polarization);
+    return { s: brightness * w.s, p: brightness * w.p };
+  }
+
+  // 给光源刚生成的射线补上 s/p 分量与 Stokes（就地写入）
+  function applySourcePol(ray, obj) {
+    const b = ray.brightness ?? 0;
+    ray.S = sourceStokes(obj, ray.dir, b);
+    const sp = spOfS(ray.S);
+    ray.bs = sp.s;
+    ray.bp = sp.p;
+    return ray;
+  }
+
+  /* 派生一条子射线。S（Stokes）是偏振的唯一真相：
+       · 传了 Snew → 直接采用（元件已经算好变换后的偏振）
+       · 否则从 ray.S 继承，并按 d0→d1 做参考基旋转（物理偏振态不变）
+       · 老调用点若只给了 {s,p}，合成一个无相位差的 Stokes
+     brightness 恒等于 S0，bs/bp 由 S 派生，三者不会互相漂移。 */
+  function makeChild(point, dir, ray, brightness, pol, Snew) {
+    const d = norm(dir);
+    let S;
+    if (Snew) S = Snew;
+    else if (pol) S = [pol.s + pol.p, pol.p - pol.s, 0, 0];
+    else if (ray.S) {
+      S = polDirRot(ray.S, ray.dir, d);
+      const b0 = ray.brightness ?? 0;
+      if (brightness !== undefined && b0 > 1e-12) {
+        const k = brightness / b0;
+        S = [S[0] * k, S[1] * k, S[2] * k, S[3] * k];
+      }
+    } else {
+      const base = raySP(ray);
+      const b0 = base.s + base.p;
+      // 老调用点只给亮度（没有偏振态）时，按亮度比例缩放，别把功率重置回 1
+      const k = brightness !== undefined
+        ? (b0 > 1e-12 ? brightness / b0 : 0)
+        : 1;
+      S = [b0 * k, (base.p - base.s) * k, 0, 0];
+      if (brightness !== undefined && b0 <= 1e-12) S[0] = brightness;
+    }
+    const S0 = Math.max(0, S[0]);
+    return {
+      origin: add(point, mul(d, 1e-6)),
+      dir: d,
+      wavelength: ray.wavelength,
+      brightness: S0,
+      bs: Math.max(0, (S0 - S[1]) / 2),
+      bp: Math.max(0, (S0 + S[1]) / 2),
+      S,
+      depth: ray.depth + 1,
+    };
+  }
+
+  // 关于表面的反射（通用：适用于线段/折线/圆弧表面）。
+  // 物理上镜像反射等价于沿表面切线方向反射：r = u - 2(u·n)n（n 为表面法线）。
+  /* 关于表面的反射。偏振要分开看：
+       · 金属镜：r_s = r_p = 1，偏振态原样保持（理想导体只做一次几何反射，不改偏振）；
+       · 介质镜（obj.refIndex > 1）：用裸表面的菲涅耳反射系数，
+         于是**布儒斯特角上的 p 分量会被真实灭掉** —— 这正是旧实现漏掉的那一半，
+         以前无论什么角度、什么材质，反射光都按 s:p 原比例返回。 */
+  function reflectAbout(ray, hit, obj) {
+    const u = norm(ray.dir);
+    const n = norm(hit.normal);
+    const r = sub(u, mul(n, 2 * dot(u, n)));
+    let S = null;
+    if (ray.S) {
+      const nRef = (obj && obj.refIndex) || 0;
+      // 金属镜：rs = +1、rp = −1。p 分量的那个负号就是"几何镜像"，
+      // 少了它 45° 线偏振反射后不会翻到 −45°，圆偏振的手性也不会反转。
+      let mu = muDiag(1, -1);
+      if (nRef > 1) {
+        const c1 = Math.abs(dot(u, n));
+        const n1 = 1 / nRef;
+        const sq = 1 - n1 * n1 * (1 - c1 * c1);
+        let rs = 1, rp = -1;
+        if (sq >= 0) {
+          const c2 = Math.sqrt(sq);
+          rs = (n1 * c1 - c2) / (n1 * c1 + c2);
+          rp = (n1 * c2 - c1) / (n1 * c2 + c1);
+        }
+        mu = muDiag(rs, rp);
+      }
+      S = polApply(ray.S, u, r, incidentS(u, n), mu);
+    }
+    return [makeChild(hit.point, r, ray, undefined, null, S)];
+  }
+
+  /* ---- 薄透镜 / 理想镜：向量形式 ----
+     理想薄透镜的定义是「平行于光轴的光全部通过光轴上的焦点」，写成向量式是
+         u_out ∝ u − r⊥ · (u·a) / f
+     其中 a 是光轴单位向量，r⊥ 是命中点相对光轴的**垂轴**位移（含口径与环向两个方向）。
+     2D 的标量式 slope_out = slope_in − h/f 是它在 u ∝ a 时的特例：
+         u/(u·a) − t·(r·t)/f  ∝  u − r⊥·(u·a)/f
+     两者只差一个正比例因子，归一化后完全相同 —— 所以换成向量式，2D 行为逐位不变，
+     而斜射（光轴与入射方向不平行）与环向（元件平面法向）的偏折自动正确。 */
+  function thinBend(u, a, rv, f) {
+    const rPerp = sub(rv, mul(a, dot(rv, a)));   // 垂轴位移（去掉光轴方向的分量）
+    return sub(u, mul(rPerp, dot(u, a) / f));
+  }
+
+  function idealLensInteract(ray, hit, obj) {
+    const C = mid(obj.p1, obj.p2);
+    const t = norm(sub(obj.p2, obj.p1));
+    const u = norm(ray.dir);
+    const a = forwardNormal(t, u, obj && obj.__e3);
+    const d2 = thinBend(u, a, sub(hit.point, C), obj.focalLength);
+    return [makeChild(hit.point, norm(d2), ray)];
+  }
+
+  function idealMirrorInteract(ray, hit, obj) {
+    const C = mid(obj.p1, obj.p2);
+    const t = norm(sub(obj.p2, obj.p1));
+    const u = norm(ray.dir);
+    const a = forwardNormal(t, u, obj && obj.__e3);
+    let u2 = norm(thinBend(u, a, sub(hit.point, C), obj.focalLength));
+    // 关于镜面反射：翻掉光轴分量。2D 下等价于原来的 2(u·t)t − u
+    u2 = sub(u2, mul(a, 2 * dot(u2, a)));
+    return [makeChild(hit.point, u2, ray)];
+  }
+
+  function mirrorInteract(ray, hit, obj) {
+    return reflectAbout(ray, hit, obj);
+  }
+
+  function arcMirrorInteract(ray, hit, obj) {
+    return reflectAbout(ray, hit);
+  }
+
+  // 抛物面镜：法线已由 intersectParabola 在世界坐标下给出，直接做镜面反射
+  function parabolicMirrorInteract(ray, hit, obj) {
+    return reflectAbout(ray, hit);
+  }
+
+  // 折射（Snell 向量式 + Fresnel 部分反射 + Cauchy 色散）
+  // 偏振：在入射面 (s,p) 基下把 Jones diag(√(1−Rs), √(1−Rp)) 作用到 Stokes 上，
+  // 于是「布儒斯特角透射光带偏振」这条真实性质自动成立，不必特殊处理。
+  function refractInteract(ray, hit, nMaterial, inMaterial, partialReflect) {
+    const u = norm(ray.dir);
+    let N = hit.normal;
+    if (dot(u, N) > 0) N = mul(N, -1);
+    const cos1 = -dot(u, N);
+    const nIn = inMaterial ? nMaterial : 1;
+    const nOut = inMaterial ? 1 : nMaterial;
+    const n1 = nIn / nOut;
+    const sp = raySP(ray);
+    const sHat = incidentS(u, N);
+    const sq1 = 1 - n1 * n1 * (1 - cos1 * cos1);
+    if (sq1 < 0) {
+      // 全内反射：s、p 均 100% 反射
+      const r = add(u, mul(N, 2 * cos1));
+      const S = ray.S ? polApply(ray.S, u, norm(r), sHat, muDiag(1, -1)) : null;
+      return [makeChild(hit.point, norm(r), ray, sp.s + sp.p, sp, S)];
+    }
+    const cos2 = Math.sqrt(sq1);
+    const uT = norm(add(mul(u, n1), mul(N, n1 * cos1 - cos2)));
+    let Rs = 0, Rp = 0;
+    if (partialReflect) {
+      Rs = Math.pow((n1 * cos1 - cos2) / (n1 * cos1 + cos2), 2);
+      Rp = Math.pow((n1 * cos2 - cos1) / (n1 * cos2 + cos1), 2);
+    }
+    const children = [];
+    const tS = sp.s * (1 - Rs), tP = sp.p * (1 - Rp);
+    if (tS + tP > 0) {
+      const S = ray.S
+        ? polApply(ray.S, u, uT, sHat, muDiag(Math.sqrt(Math.max(0, 1 - Rs)), Math.sqrt(Math.max(0, 1 - Rp))))
+        : null;
+      children.push(makeChild(hit.point, uT, ray, tS + tP, { s: tS, p: tP }, S));
+    }
+    const rS = sp.s * Rs, rP = sp.p * Rp;
+    if (rS + rP > 1e-9) {
+      const r = add(u, mul(N, 2 * cos1));
+      const S = ray.S
+        ? polApply(ray.S, u, norm(r), sHat, muDiag(Math.sqrt(Rs), -Math.sqrt(Rp)))
+        : null;
+      children.push(makeChild(hit.point, norm(r), ray, rS + rP, { s: rS, p: rP }, S));
+    }
+    return children;
+  }
+
+  /* ---------- 正交百叶板（louver）= 微通道矩阵光波导的有效模型 ----------
+     实物（像航 MOW-PLATE 一类）：两片玻璃正交贴合，每片里密排着**垂直于板面**的
+     镜面条。一层里相邻两根条 + 上下两片板面围出一条平行通道；两层正交贴起来，
+     就是一格格 p×p、深 2t 的方形光管，四壁全是镜面。
+
+     关键一点：**所有管壁都平行于板面法线**。于是
+       · 轴向分量 u·n 严格守恒 —— 光进得来就一定从背面出去，不会被原路弹回；
+       · 横向分量每撞一次壁翻一次符号 —— 奇数次翻转 = 出射方向是入射方向的镜像；
+       · 撞壁次数 = 该层内的横向漂移 ÷ 间距，再加上入射点落在单胞里的相位。
+     所以窄角光 0 次反射直穿、稍大角度 1 次反射变镜像、再大 2 次又直穿……一档档交替；
+     每撞一次按镜面反射率 ρ 掉一点亮度，掠射光撞几十次自然就消失了。
+     出射光的横向镜像正是 MOW「光场复制」的来源：板后得到一个对称的实像。 */
+
+  const LOUVER_RHO = 0.96;           // 撞一次镜面壁的反射率（真实镀层 95%~99%）
+
+  // 该层内的撞壁次数。drift = 厚度内的横向漂移，phase = 单胞内到"顺漂移方向那堵墙"的距离
+  function louverBounceCount(drift, phase, p) {
+    if (!(drift > 0)) return 0;
+    let s = phase;
+    if (!(s > 1e-12)) s = p;         // 正好落在墙上：先走一整格，免得重复计数
+    if (drift < s) return 0;
+    return Math.floor((drift - s) / p) + 1;
+  }
+
+  // 0 次反射那一档的角度尺度：|tanθ| = 间距/厚度。给面板、标签和测试用。
+  function louverTau(o) {
+    const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));
+    const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));
+    return p / t;
+  }
+  function louverHalfAngle(o) { return Math.atan(louverTau(o)); }
+
+  function louverInteract(ray, hit, o, e3) {
+    const u0 = norm(ray.dir);
+    let n = norm(hit.normal);
+    if (dot(u0, n) > 0) n = mul(n, -1);                // 法线转到入射侧
+    const v1 = norm(sub(o.p2, o.p1));                  // 板长方向（第 1 层的通道走向）
+    const v2 = e3 ? norm(e3) : cross3(n, v1);          // 面外方向（第 2 层的通道走向）
+    const dn = Math.abs(dot(u0, n));
+    if (dn < 1e-9) return [makeChild(hit.point, mul(u0, -1), ray)];   // 贴着板面走：当作全反射
+
+    const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));   // 单层厚度 = 该层的通道深度
+    const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));   // 单胞宽度 = 条间距
+    const P = hit.point;
+    const A = o.p1, C = mid(o.p1, o.p2);
+    const modp = (a) => ((a % p) + p) % p;
+
+    // 第 1 层按 v1 排条：只看 v1 方向的漂移；第 2 层按 v2 排条：只看 v2 方向的漂移
+    const u1 = dot(u0, v1), u2 = dot(u0, v2);
+    const f1 = modp(dot(sub(P, A), v1)), f2 = modp(dot(sub(P, C), v2));
+    const k1 = louverBounceCount((Math.abs(u1) / dn) * t, u1 > 0 ? p - f1 : f1, p);
+    const k2 = louverBounceCount((Math.abs(u2) / dn) * t, u2 > 0 ? p - f2 : f2, p);
+
+    // 奇数次翻转 = 该横向分量取反；轴向分量始终不变 → 永远从背面出去
+    let u = u0;
+    if (k1 & 1) u = sub(u, mul(v1, 2 * dot(u, v1)));
+    if (k2 & 1) u = sub(u, mul(v2, 2 * dot(u, v2)));
+    const kk = Math.min(400, k1 + k2);
+    return [makeChild(hit.point, u, ray, ray.brightness * Math.pow(LOUVER_RHO, kk))];
+  }
+
+  /* ---------- 单层百叶（louver1）= 单层微通道光波导 ----------
+     就是正交百叶的其中一层：一排**平行的镜面叶片**。两片板面 + 相邻两片叶片围出一条
+     通道，光在里面弹跳。与正交百叶不同的是叶片方向可调：
+
+       · blade（叶片倾角）：在**侧视平面内**把叶片从板面法线偏开。2D 里直接看得见，
+         它决定"直穿窗"朝哪边偏 —— 相当于百叶窗把叶片转个角度；
+       · tilt （叶片偏转）：把叶片朝**纵深**方向倒（对竖直放置的板就是绕竖直 z 轴转）。
+         2D 正投影看不出来，只有 3D 能看到；它决定水平方向的透光窗。
+
+     这里**真的在板内走一遍**（有限次镜面弹跳），而不是套公式：
+       每一步比较"到后表面的距离"和"到最近一堵叶片墙的距离"，谁先到算谁；
+       撞墙按镜面翻方向、亮度乘 ρ；从**前表面**拐出去就是被挡回去了。
+     叶片垂直于板面（blade=0）时墙法线平行于板面，反射不改变沿法线（轴向）的分量，
+     所以光一定从背面出去（与正交百叶一致）；叶片一斜，反射就会把一部分光拐回去，
+     这时才真的开始挡光 —— 这是斜百叶做定向控制（比如 HUD 防倒灌）的原理。 */
+
+  const LOUVER1_MAXB = 400;     // 板内最多算这么多次弹跳（掠射要撞几十次），再多就当被吸收
+
+  /* 叶片的两个自由度（这才是百叶的完整参数化）：
+       blade  叶片倾角：叶片法线从板面内方向抬起多少 —— 剖面里的倾斜，2D 直接看得见，
+              它把透光窗整体偏到一边（±90° 退化）；
+       azimuth 叶片方位：叶片法线在板面内转多少 —— 决定叶片是沿纵深排（0°）还是
+              竖着排（90°），2D 正投影看不出来，只有 3D 能看到，管的是"水平方向"的透光窗。
+     叶片展向 c = cosβ·n + sinβ·inPlane（板厚方向偏 β）；宽度方向 e = n × inPlane（在板面内）；
+     管壁法线 w = c × e。β=0 时 w 就落在 inPlane 上，与"叶片垂直于板面"完全一致。 */
+  function louver1Frame(o, nf, v1, v2) {
+    const b = (o.blade ?? 0) * Math.PI / 180;
+    const ps = (o.azimuth ?? 0) * Math.PI / 180;
+    const inPlane = norm(add(mul(v1, Math.cos(ps)), mul(v2, Math.sin(ps))));
+    const c = norm(add(mul(nf, Math.cos(b)), mul(inPlane, Math.sin(b))));   // 叶片展向
+    const e = norm(cross3(nf, inPlane));                                    // 叶片宽度方向（板面内）
+    const w = norm(cross3(c, e));                                           // 管壁法线
+    return { c, e, w, inPlane };
+  }
+
+  function louver1Interact(ray, hit, o, e3) {
+    const u0 = norm(ray.dir);
+    let n = norm(hit.normal);
+    if (dot(u0, n) > 0) n = mul(n, -1);                // 法线转到入射侧
+    const v1 = norm(sub(o.p2, o.p1));
+    const v2 = e3 ? norm(e3) : cross3(n, v1);
+    if (Math.abs(dot(u0, n)) < 1e-9) return [makeChild(hit.point, mul(u0, -1), ray)];
+
+    const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));   // 板厚 = 通道深度
+    const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));   // 条间距
+    // n 指向入射侧；叶片坐标系必须用**透过方向** nf = −n 来建，
+    // 否则叶片倾角会反号（斜向一侧变成斜向另一侧）
+    const nf = mul(n, -1);
+    const { w } = louver1Frame(o, nf, v1, v2);
+    // spacing 就是相邻叶片的**法向**间距（沿板面量出来会随方位角变大）
+    const pw = p;
+    const modp = (a) => ((a % pw) + pw) % pw;
+
+    let P = hit.point, dir = u0, bright = ray.brightness, depth = 0;
+    for (let i = 0; i <= LOUVER1_MAXB; i++) {
+      const fw = dot(dir, nf);          // 沿板厚的推进分量（>0 才是往后表面走）
+      // 到前 / 后表面的距离（沿 dir）
+      const tFace = fw > 1e-12 ? (t - depth) / fw : (fw < -1e-12 ? depth / -fw : Infinity);
+      // 到最近一堵叶片墙的距离
+      const dw = dot(dir, w);
+      let tWall = Infinity;
+      if (Math.abs(dw) > 1e-12) {
+        const f = modp(dot(P, w));
+        let s = dw > 0 ? pw - f : f;
+        if (!(s > 1e-12)) s = pw;                       // 正落在墙上：算整格
+        tWall = s / Math.abs(dw);
+      }
+      // 先到面：出去了（dn>0 = 从背面透出；dn<0 = 从前表面拐回去 = 被挡）
+      if (!(tWall < tFace)) {
+        const Pe = add(P, mul(dir, tFace));
+        return [makeChild(Pe, dir, ray, bright)];
+      }
+      // 先到墙：镜面翻一次，继续走
+      P = add(P, mul(dir, tWall));
+      depth += tWall * fw;
+      dir = sub(dir, mul(w, 2 * dot(dir, w)));
+      bright *= LOUVER_RHO;
+    }
+    return [];      // 弹太多次：按吸收处理
+  }
+
+  function beamSplitterInteract(ray, hit, obj) {
+    const t = norm(sub(obj.p2, obj.p1));
+    const u = norm(ray.dir);
+    const T = obj.transRatio;
+    const refl = sub(mul(t, 2 * dot(u, t)), u);
+    return [
+      makeChild(hit.point, refl, ray, ray.brightness * (1 - T)),
+      makeChild(hit.point, u, ray, ray.brightness * T),
+    ];
+  }
+
+  function gratingInteract(ray, hit, obj) {
+    const u = norm(ray.dir);
+    const t = norm(sub(obj.p2, obj.p1));
+    let n_t = perp(t);
+    if (dot(u, n_t) < 0) n_t = mul(n_t, -1);
+    const s_i = dot(u, t);
+    const d = 1e6 / obj.lineDensity;
+    const lambda = ray.wavelength;
+    const mMin = Math.ceil((-1 - s_i) * d / lambda);
+    const mMax = Math.floor((1 - s_i) * d / lambda);
+    const children = [];
+    for (let m = mMin; m <= mMax; m++) {
+      const s_m = s_i + m * lambda / d;
+      if (Math.abs(s_m) > 1) continue;
+      const root = Math.sqrt(1 - s_m * s_m);
+      const dir = norm(add(mul(t, s_m), mul(n_t, root)));
+      let intensity;
+      if (obj.customBrightness) {
+        const idx = m <= 0 ? -2 * m : 2 * m - 1;
+        intensity = (obj.brightnesses && obj.brightnesses[idx]) || 0;
+      } else {
+        const slitWidth = obj.slitRatio * d;
+        const phase = 2 * Math.PI * (slitWidth / lambda) * (s_i - s_m);
+        const sinc = phase === 0 ? 1 : Math.sin(phase / 2) / (phase / 2);
+        intensity = Math.pow(slitWidth / d, 2) * sinc * sinc;
+      }
+      if (intensity <= 0) continue;
+      children.push(makeChild(hit.point, dir, ray, ray.brightness * intensity));
+    }
+    return children;
+  }
+
+  // 凹面光栅：在圆弧镜面上做反射式衍射
+  function concaveGratingInteract(ray, hit, obj) {
+    const u = norm(ray.dir);
+    const t = norm(perp(hit.normal));     // 光栅切线
+    let n_inc = hit.normal;
+    if (dot(u, n_inc) > 0) n_inc = mul(n_inc, -1);
+    const s_i = dot(u, t);
+    const d = 1e6 / obj.lineDensity;
+    const lambda = ray.wavelength;
+    const mMin = Math.ceil((-1 - s_i) * d / lambda);
+    const mMax = Math.floor((1 - s_i) * d / lambda);
+    const children = [];
+    for (let m = mMin; m <= mMax; m++) {
+      const s_m = s_i + m * lambda / d;
+      if (Math.abs(s_m) > 1) continue;
+      const out = norm(add(mul(t, s_m), mul(n_inc, -Math.sqrt(1 - s_m * s_m))));
+      let intensity;
+      if (obj.customBrightness) {
+        const idx = m <= 0 ? -2 * m : 2 * m - 1;
+        intensity = (obj.brightnesses && obj.brightnesses[idx]) || 0;
+      } else {
+        const slitWidth = obj.slitRatio * d;
+        const phase = 2 * Math.PI * (slitWidth / lambda) * (s_i - s_m);
+        const sinc = phase === 0 ? 1 : Math.sin(phase / 2) / (phase / 2);
+        intensity = Math.pow(slitWidth / d, 2) * sinc * sinc;
+      }
+      if (intensity <= 0) continue;
+      children.push(makeChild(hit.point, out, ray, ray.brightness * intensity));
+    }
+    return children;
+  }
+
+  function defaultWavelengthOf(settings, obj) {
+    return settings.simulateColors ? obj.wavelength : settings.defaultWavelength;
+  }
+
+  /* ===================== 表达式求值（math.js 子集） =====================
+     目的：任意数值属性都能写公式，例如 focalLength = "R*2"、x = "100*cos(deg(30))"。
+     只实现几何光学真正用得上的部分：+ - * / % ^、括号、常量、常用函数、隐式乘法（2pi）。
+     变量从 scope 里取（普通对象），批次 5 的模块参数/变量将来直接注入这里。 */
+
+  const EXPR_CACHE = new Map();
+
+  const EXPR_CONSTS = { pi: Math.PI, e: Math.E, tau: Math.PI * 2, PI: Math.PI, E: Math.E };
+
+  const EXPR_FUNCS = {
+    sin: Math.sin, cos: Math.cos, tan: Math.tan,
+    asin: Math.asin, acos: Math.acos, atan: Math.atan, atan2: Math.atan2,
+    sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
+    sqrt: Math.sqrt, cbrt: Math.cbrt, abs: Math.abs, sign: Math.sign,
+    exp: Math.exp, ln: Math.log, log: Math.log10, log10: Math.log10, log2: Math.log2,
+    pow: Math.pow, min: Math.min, max: Math.max, hypot: Math.hypot,
+    floor: Math.floor, ceil: Math.ceil, round: Math.round, trunc: Math.trunc,
+    deg: (x) => x * Math.PI / 180,     // 角度 → 弧度
+    todeg: (x) => x * 180 / Math.PI,   // 弧度 → 角度
+  };
+
+  function tokenizeExpr(src) {
+    const out = [];
+    let i = 0;
+    while (i < src.length) {
+      const c = src[i];
+      if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { i++; continue; }
+      if ((c >= '0' && c <= '9') || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+        let j = i;
+        while (j < src.length && /[0-9.]/.test(src[j])) j++;
+        if (src[j] === 'e' || src[j] === 'E') {
+          let k = j + 1;
+          if (src[k] === '+' || src[k] === '-') k++;
+          if (/[0-9]/.test(src[k] || '')) { j = k; while (j < src.length && /[0-9]/.test(src[j])) j++; }
+        }
+        const v = parseFloat(src.slice(i, j));
+        if (!isFinite(v)) throw new Error('数字无效: ' + src.slice(i, j));
+        out.push({ t: 'num', v });
+        i = j; continue;
+      }
+      if (/[A-Za-z_]/.test(c)) {
+        let j = i;
+        while (j < src.length && /[A-Za-z0-9_]/.test(src[j])) j++;
+        out.push({ t: 'name', v: src.slice(i, j) });
+        i = j; continue;
+      }
+      if ('+-*/^%(),'.indexOf(c) >= 0) { out.push({ t: 'op', v: c }); i++; continue; }
+      throw new Error('非法字符 "' + c + '"');
+    }
+    return out;
+  }
+
+  // 把表达式编译成 (scope) => number，同串缓存，重复渲染不重复解析
+  function compileExpr(src) {
+    const text = String(src);
+    if (EXPR_CACHE.has(text)) return EXPR_CACHE.get(text);
+    const toks = tokenizeExpr(text);
+    let i = 0;
+    const peek = () => toks[i];
+    const isOp = (t, v) => !!t && t.t === 'op' && t.v === v;
+    const startsPrimary = (t) => !!t && (t.t === 'num' || t.t === 'name' || isOp(t, '('));
+
+    function parseExpr() {
+      let left = parseTerm();
+      for (;;) {
+        const t = peek();
+        if (!isOp(t, '+') && !isOp(t, '-')) break;
+        i++;
+        const L = left, R = parseTerm();
+        left = t.v === '+' ? (s) => L(s) + R(s) : (s) => L(s) - R(s);
+      }
+      return left;
+    }
+
+    function parseTerm() {
+      let left = parseUnary();
+      for (;;) {
+        const t = peek();
+        if (isOp(t, '*') || isOp(t, '/') || isOp(t, '%')) {
+          i++;
+          const L = left, R = parseUnary(), op = t.v;
+          left = op === '*' ? (s) => L(s) * R(s)
+            : op === '/' ? (s) => L(s) / R(s)
+              : (s) => L(s) % R(s);
+        } else if (startsPrimary(t)) {
+          // 隐式乘法：2pi、3(x+1)、2sin(x)
+          const L = left, R = parseUnary();
+          left = (s) => L(s) * R(s);
+        } else break;
+      }
+      return left;
+    }
+
+    function parseUnary() {
+      const t = peek();
+      if (isOp(t, '-') || isOp(t, '+')) {
+        i++;
+        const v = parseUnary();
+        return t.v === '-' ? (s) => -v(s) : v;
+      }
+      return parsePower();
+    }
+
+    function parsePower() {
+      const base = parsePrimary();
+      if (isOp(peek(), '^')) {
+        i++;
+        const e = parseUnary();          // 右结合，且允许 2^-1
+        return (s) => Math.pow(base(s), e(s));
+      }
+      return base;
+    }
+
+    function parsePrimary() {
+      const t = peek();
+      if (!t) throw new Error('表达式意外结束');
+      if (t.t === 'num') { i++; const v = t.v; return () => v; }
+      if (t.t === 'name') {
+        i++;
+        const name = t.v;
+        if (isOp(peek(), '(')) {
+          i++;
+          const args = [];
+          if (!isOp(peek(), ')')) {
+            for (;;) {
+              args.push(parseExpr());
+              if (isOp(peek(), ',')) { i++; continue; }
+              break;
+            }
+          }
+          if (!isOp(peek(), ')')) throw new Error('缺少右括号');
+          i++;
+          const fn = EXPR_FUNCS[name];
+          if (!fn) throw new Error('未知函数 ' + name);
+          return (s) => fn.apply(null, args.map(a => a(s)));
+        }
+        return (s) => {
+          if (s && typeof s[name] === 'number') return s[name];
+          if (name in EXPR_CONSTS) return EXPR_CONSTS[name];
+          throw new Error('未知变量 ' + name);
+        };
+      }
+      if (isOp(t, '(')) {
+        i++;
+        const v = parseExpr();
+        if (!isOp(peek(), ')')) throw new Error('缺少右括号');
+        i++;
+        return v;
+      }
+      throw new Error('无法识别 "' + t.v + '"');
+    }
+
+    const fn = parseExpr();
+    if (i < toks.length) throw new Error('多余的 "' + toks[i].v + '"');
+
+    const compiled = (scope) => {
+      const v = fn(scope || {});
+      if (typeof v !== 'number' || !isFinite(v)) throw new Error('结果不是有限数值');
+      return v;
+    };
+    EXPR_CACHE.set(text, compiled);
+    return compiled;
+  }
+
+  /* ---------- 对象数值属性的表达式绑定 ----------
+     obj._expr = { '焦距': 'R*2' } 或 { 'rot': { src: 'a+30', mul: Math.PI/180 } }
+     mul 用于「界面单位≠内部单位」的字段（如度→弧度）。 */
+  function pathGet(o, key) {
+    let t = o;
+    for (const k of key.split('.')) { if (t == null) return undefined; t = t[k]; }
+    return t;
+  }
+  function pathSet(o, key, v) {
+    const ks = key.split('.');
+    let t = o;
+    for (let i = 0; i < ks.length - 1; i++) { if (t[ks[i]] == null) return false; t = t[ks[i]]; }
+    t[ks[ks.length - 1]] = v;
+    return true;
+  }
+
+  // 把公式重新算一遍写回数值属性；失败的保留上一次的值并写进 obj.error
+  function resolveExpressions(objects, scope) {
+    for (const o of objects) {
+      if (!o) continue;
+      if (!o._expr || !Object.keys(o._expr).length) {
+        // 没有公式的对象不该残留上一次的公式错误（目前 o.error 只有公式会产生）
+        if (o.error) o.error = null;
+        continue;
+      }
+      const keys = Object.keys(o._expr);
+      const errs = [];
+      for (const k of keys) {
+        const e = o._expr[k];
+        const src = (e && typeof e === 'object') ? e.src : e;
+        const mul = (e && typeof e === 'object' && typeof e.mul === 'number') ? e.mul : 1;
+        if (src === '' || src == null) continue;
+        try {
+          pathSet(o, k, compileExpr(src)(scope) * mul);
+        } catch (err) {
+          errs.push(k + ': ' + err.message);
+        }
+      }
+      o.error = errs.length ? errs.join('；') : null;
+    }
+    return objects;
+  }
+
+  /* ===================== 派生几何同步 =====================
+     有些元件的形状由少量参数（厚度、口径、曲率半径）推出，不适合让用户手改顶点。
+     这些顶点在每次追踪 / 绘制前统一算一次写回对象，后面的求交、命中、绘制都读同一份。 */
+  // 球面透镜：p1/p2 为光轴上两个顶点（中心厚度 = |p2-p1|），口径沿法向 ±height。
+  // 曲率半径带符号：r1>0 表示左表面球心在 +axis 侧（凸向左），r2<0 表示右表面凸向右。
+  const LENS_SAG_EPS = 1e-9;
+
+  function lensSagitta(r, H) {
+    if (!isFinite(r) || Math.abs(r) < 1e-9) return 0;         // 平面
+    if (Math.abs(r) < H) return null;                          // 半径小于口径：无解
+    return r - Math.sign(r) * Math.sqrt(Math.max(0, r * r - H * H));
+  }
+
+  function sphericalLensVerts(o) {
+    const axis = norm(sub(o.p2, o.p1));
+    const n = perp(axis);
+    const H = Math.max(1, o.height ?? 40);
+    const r1 = o.r1 ?? Infinity, r2 = o.r2 ?? Infinity;
+    const s1 = lensSagitta(r1, H), s2 = lensSagitta(r2, H);
+    if (s1 === null || s2 === null) return null;
+    const P1 = o.p1, P2 = o.p2;
+    const e1 = add(P1, mul(axis, s1));      // 左表面边缘所在的平面
+    const e2 = add(P2, mul(axis, s2));      // 右表面边缘所在的平面
+    return [
+      { ...add(e1, mul(n, H)) },            // 0 左上
+      { ...add(e2, mul(n, H)) },            // 1 右上
+      { x: P2.x, y: P2.y, arc: true },      // 2 右顶点（弧中点）
+      { ...add(e2, mul(n, -H)) },           // 3 右下
+      { ...add(e1, mul(n, -H)) },           // 4 左下
+      { x: P1.x, y: P1.y, arc: true },      // 5 左顶点（弧中点）
+    ];
+  }
+
+  // 由焦距反推对称双凸面形（薄透镜近似，边缘厚度仍按真实矢高算）
+  function lensRadiiFromFocal(f, n) {
+    const R = 2 * (n - 1) * Math.abs(f);
+    const sgn = f >= 0 ? 1 : -1;
+    return { r1: sgn * R, r2: -sgn * R };
+  }
+
+  function syncDerivedGeometry(objects) {
+    for (const o of objects) {
+      if (!o) continue;
+      switch (o.type) {
+        case 'parabolicMirror':
+        case 'arcMirror': {
+          // 拱高是派生量：跟着 p1/p2/p3 走
+          const ap = curveApexOf(o);
+          if (ap.hasP3) o.bulge = ap.h;
+          break;
+        }
+        case 'sphericalLens': {
+          if (o.defBy === 'F' && isFinite(o.focalLength)) {
+            const rr = lensRadiiFromFocal(o.focalLength, o.refIndex ?? 1.5);
+            o.r1 = rr.r1; o.r2 = rr.r2;
+          }
+          const v = sphericalLensVerts(o);
+          if (v) { o.verts = v; o.vertsValid = true; }
+          else { o.verts = null; o.vertsValid = false; }
+          break;
+        }
+        default: break;
+      }
+    }
+    return objects;
+  }
+
+  /* ===================== 元件工厂 ===================== */
+  const TYPES = {};
+
+  function reg(key, def) { TYPES[key] = def; }
+
+  /* ---------------- 光源 ---------------- */
+  reg('singleRay', {
+    cat: 'lightSource', placement: 'line', icon: '→', label: '单光线',
+    create: (p = {}) => ({
+      type: 'singleRay', isSource: true,
+      p1: p.p1 || { x: -300, y: 0 }, p2: p.p2 || { x: -200, y: 0 },
+      brightness: p.brightness ?? 1, wavelength: p.wavelength ?? 550,
+      polarization: p.polarization ?? 'unpolarized',
+      polAngle: p.polAngle ?? 0,        // 线偏振方位角（相对面内方向）
+      polHand: p.polHand ?? 'right',     // 圆偏振旋向
+      emit(S) {
+        const dir = norm(sub(this.p2, this.p1));
+        return [applySourcePol({ origin: this.p1, dir, wavelength: defaultWavelengthOf(S, this), brightness: this.brightness }, this)];
+      },
+      intersect() { return null; }, interact() { return []; },
+    }),
+  });
+
+  reg('beam', {
+    cat: 'lightSource', placement: 'line', icon: '≡', label: '光束',
+    create: (p = {}) => ({
+      type: 'beam', isSource: true,
+      p1: p.p1 || { x: -300, y: -50 }, p2: p.p2 || { x: -300, y: 50 },
+      brightness: p.brightness ?? 1, wavelength: p.wavelength ?? 550,
+      polarization: p.polarization ?? 'unpolarized',
+      polAngle: p.polAngle ?? 0,        // 线偏振方位角（相对面内方向）
+      polHand: p.polHand ?? 'right',     // 圆偏振旋向
+      emisAngle: p.emisAngle ?? 0, lambert: p.lambert ?? false,
+      emit(S) {
+        const A = this.p1, B = this.p2, L = dist(A, B), t = norm(sub(B, A));
+        let dir0 = perp(t);
+        const Npos = Math.max(1, Math.round(L * S.rayDensity));
+        const half = (this.emisAngle * Math.PI) / 180 * 0.5;
+        const angStep = (2 * Math.PI) / Math.round(S.rayDensity * 500);
+        const wl = defaultWavelengthOf(S, this);
+        const rays = [];
+        const push = (pos, dir, br) => rays.push(applySourcePol({ origin: pos, dir, wavelength: wl, brightness: br }, this));
+        for (let i = 0; i < Npos; i++) {
+          const pos = add(A, mul(t, ((i + 0.5) / Npos) * L));
+          if (half <= 0) {
+            push(pos, dir0, this.brightness / Npos);
+          } else {
+            const maxK = Math.floor(half / angStep);
+            const denom = Npos * (1 + 2 * maxK);
+            for (let ang = -half; ang <= half + 1e-9; ang += angStep) {
+              const d = rotate(dir0, ang);
+              const lam = this.lambert ? Math.max(0, Math.cos(ang)) : 1;
+              push(pos, d, (this.brightness / denom) * lam);
+            }
+          }
+        }
+        return rays;
+      },
+      intersect() { return null; }, interact() { return []; },
+    }),
+  });
+
+  reg('pointSource', {
+    cat: 'lightSource', placement: 'point', icon: '●', label: '点光源',
+    create: (p = {}) => ({
+      type: 'pointSource', isSource: true,
+      x: p.x ?? -300, y: p.y ?? 0, brightness: p.brightness ?? 1, wavelength: p.wavelength ?? 550,
+      polarization: p.polarization ?? 'unpolarized',
+      polAngle: p.polAngle ?? 0,        // 线偏振方位角（相对面内方向）
+      polHand: p.polHand ?? 'right',     // 圆偏振旋向
+      // rot: 朝向角(°)；spread: 发散角(°)。默认 360° 全向，行为与旧版一致。
+      rot: p.rot ?? 0, spread: p.spread ?? 360,
+      aimAngle() { return (this.rot || 0) * Math.PI / 180; },
+      emit(S) {
+        const N = Math.max(1, Math.round(S.rayDensity * 500));
+        const wl = defaultWavelengthOf(S, this);
+        const spread = Math.max(0, Math.min(360, this.spread ?? 360));
+        const rot = (this.rot || 0) * Math.PI / 180;
+        const rays = [];
+        const push = (dir, br) => rays.push(applySourcePol({ origin: { x: this.x, y: this.y }, dir, wavelength: wl, brightness: br }, this));
+        if (spread >= 360 - 1e-9) {
+          for (let i = 0; i < N; i++) {
+            const ang = (i * 2 * Math.PI) / N;
+            push({ x: Math.sin(ang), y: Math.cos(ang) }, Math.min(this.brightness / N, 1));
+          }
+        } else {
+          const half = (spread * Math.PI / 180) / 2;
+          const a1 = rot - half, a2 = rot + half;
+          for (let i = 0; i < N; i++) {
+            const ang = a1 + (a2 - a1) * (i / (N - 1 || 1));
+            push({ x: Math.sin(ang), y: Math.cos(ang) }, Math.min(this.brightness / N, 1));
+          }
+        }
+        return rays;
+      },
+      intersect() { return null; }, interact() { return []; },
+    }),
+  });
+
+  reg('angleSource', {
+    cat: 'lightSource', more: true, placement: 'point', icon: '◔', label: '角度光源',
+    create: (p = {}) => {
+      // rot：中心朝向角(°)；spread：总张角(°)。兼容旧数据里的 a1/a2。
+      let rot = p.rot, spread = p.spread;
+      if (rot === undefined && p.a1 !== undefined) {
+        rot = ((p.a1 ?? -60) + (p.a2 ?? 60)) / 2;
+        spread = Math.abs((p.a2 ?? 60) - (p.a1 ?? -60));
+      }
+      return {
+        type: 'angleSource', isSource: true,
+        x: p.x ?? -300, y: p.y ?? 0, brightness: p.brightness ?? 1, wavelength: p.wavelength ?? 550,
+        polarization: p.polarization ?? 'unpolarized',
+        polAngle: p.polAngle ?? 0,        // 线偏振方位角（相对面内方向）
+        polHand: p.polHand ?? 'right',     // 圆偏振旋向
+        rot: rot ?? 0, spread: spread ?? 120,
+        aimAngle() { return (this.rot || 0) * Math.PI / 180; },
+        emit(S) {
+          const N = Math.max(1, Math.round(S.rayDensity * 500));
+          const wl = defaultWavelengthOf(S, this);
+          const rot = (this.rot || 0) * Math.PI / 180;
+          const half = Math.max(1, Math.min(360, this.spread ?? 120)) * Math.PI / 360;
+          const a1 = rot - half, a2 = rot + half;
+          const rays = [];
+          for (let i = 0; i < N; i++) {
+            const ang = N === 1 ? rot : a1 + (a2 - a1) * (i / (N - 1));
+            const dir = { x: Math.sin(ang), y: Math.cos(ang) };
+            rays.push(applySourcePol({ origin: { x: this.x, y: this.y }, dir, wavelength: wl, brightness: Math.min(this.brightness / N, 1) }, this));
+          }
+          return rays;
+        },
+        intersect() { return null; }, interact() { return []; },
+      };
+    },
+  });
+
+  /* ---------------- 镜 ---------------- */
+  reg('mirror', {
+    cat: 'mirror', placement: 'line', icon: '│', label: '平面镜',
+    create: (p = {}) => ({
+      type: 'mirror',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      // refIndex = 0 是金属镜（rs = rp，偏振态原样保持）；
+      // >1 视为裸介质表面，反射按菲涅耳 Rs/Rp 分开算 —— 布儒斯特角上 p 分量会被灭掉
+      refIndex: p.refIndex ?? 0,
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) { return mirrorInteract(ray, hit, this); },
+    }),
+  });
+
+  reg('arcMirror', {
+    cat: 'mirror', placement: 'curve', icon: '⌒', label: '圆弧镜',
+    create: (p = {}) => {
+      const o = {
+        type: 'arcMirror',
+        // p1/p2 = 镜面两端；p3 = 弧上一点（决定圆心，可偏离弦法向 → 斜置圆弧）
+        p1: p.p1 || { x: -100, y: 0 }, p2: p.p2 || { x: 100, y: 0 },
+        p3: p.p3 || null,
+        bulge: p.bulge ?? 60,
+        intersect(oo, d) { return intersectArcMirror(this, oo, d); },
+        interact(ray, hit) { return arcMirrorInteract(ray, hit, this); },
+      };
+      // 兼容旧场景（center + radius + a1/a2）：换算成两端点 + 拱高
+      if (!p.p1 && p.center && p.radius) {
+        const R = p.radius, C = p.center;
+        const a1 = p.a1 ?? -Math.PI / 3, a2 = p.a2 ?? Math.PI / 3;
+        const A = { x: C.x + R * Math.cos(a1), y: C.y + R * Math.sin(a1) };
+        const B = { x: C.x + R * Math.cos(a2), y: C.y + R * Math.sin(a2) };
+        const dirC = norm(sub(B, A)), nC = perp(dirC), M = mid(A, B);
+        const am = a1 + (a2 - a1) / 2;
+        const P = { x: C.x + R * Math.cos(am), y: C.y + R * Math.sin(am) };
+        o.p1 = A; o.p2 = B; o.bulge = dot(sub(P, M), nC) || 60;
+      }
+      // 旧数据只有 bulge：把 p3 补齐到弦法向上，之后一律走三点
+      if (!o.p3) {
+        const M = mid(o.p1, o.p2), nC = perp(norm(sub(o.p2, o.p1)));
+        o.p3 = add(M, mul(nC, o.bulge ?? 60));
+      }
+      return o;
+    },
+  });
+
+  reg('parabolicMirror', {
+    cat: 'mirror', placement: 'curve', icon: '⌣', label: '抛物面镜',
+    create: (p = {}) => {
+      const A = p.p1 || { x: -100, y: 0 }, B = p.p2 || { x: 100, y: 0 };
+      // p1/p2 = 镜面两端；p3 = 顶点（自由第三点，但抛物面必须关于轴对称，
+      // 所以初始化时把 p3 放到弦法向上；拖动时取鼠标到弦的垂距）
+      let P3 = p.p3;
+      if (!P3 || !isFinite(P3.x)) {
+        const L = Math.max(1e-6, dist(A, B));
+        const nC = perp(mul(sub(B, A), 1 / L));
+        P3 = add(mid(A, B), mul(nC, p.bulge ?? 60));
+      }
+      return {
+        type: 'parabolicMirror',
+        p1: { x: A.x, y: A.y }, p2: { x: B.x, y: B.y }, p3: { x: P3.x, y: P3.y },
+        bulge: p.bulge ?? 60,
+        intersect(o, d) { return intersectParabola(this, o, d); },
+        interact(ray, hit) { return parabolicMirrorInteract(ray, hit, this); },
+      };
+    },
+  });
+
+  reg('idealMirror', {
+    cat: 'mirror', more: false, placement: 'line', icon: '×', label: '理想镜',
+    create: (p = {}) => ({
+      type: 'idealMirror',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 }, focalLength: p.focalLength ?? 100,
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) { return idealMirrorInteract(ray, hit, this); },
+    }),
+  });
+
+  reg('beamSplitter', {
+    cat: 'mirror', placement: 'line', icon: '▦', label: '分束镜',
+    create: (p = {}) => ({
+      type: 'beamSplitter',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 }, transRatio: p.transRatio ?? 0.5,
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) { return beamSplitterInteract(ray, hit, this); },
+    }),
+  });
+
+  reg('customMirror', {
+    cat: 'mirror', more: true, placement: 'line', icon: '∿', label: '自定义镜 y=f(x)',
+    create: (p = {}) => ({
+      type: 'customMirror',
+      p1: p.p1 || { x: -80, y: 0 }, p2: p.p2 || { x: 80, y: 0 },
+      // x 沿 p1→p2 归一化到 [-1,1]，y 以半弦长为单位（与原版坐标约定一致）
+      eqn: p.eqn ?? '0.5*sqrt(1-x^2)',
+      sampleStep: p.sampleStep ?? 3,
+      intersect(o, d) { return intersectPolyline(o, d, fnCurvePoints(this)); },
+      interact(ray, hit) { return reflectAbout(ray, hit); },
+    }),
+  });
+
+  reg('paramMirror', {
+    cat: 'mirror', more: true, placement: 'point', icon: '⟳', label: '参数镜',
+    create: (p = {}) => ({
+      type: 'paramMirror',
+      origin: p.origin || { x: 0, y: 0 },
+      pieces: p.pieces || [{ eqnX: '50*cos(t)', eqnY: '50*sin(t)', tMin: 0, tMax: 2 * Math.PI, tStep: 0.02 }],
+      intersect(o, d) { return intersectPolyline(o, d, paramCurvePoints(this)); },
+      interact(ray, hit) { return reflectAbout(ray, hit); },
+    }),
+  });
+
+  reg('curveMirror', {
+    cat: 'mirror', more: true, placement: 'curve', icon: '∿', label: '曲线镜',
+    create: (p = {}) => ({
+      type: 'curveMirror',
+      p1: p.p1 || { x: -80, y: 0 }, p2: p.p2 || { x: 80, y: 40 }, bulge: p.bulge ?? 60,
+      intersect(o, d) { return intersectPolyline(o, d, buildCurvePts(this)); },
+      interact(ray, hit) { return reflectAbout(ray, hit); },
+    }),
+  });
+
+  reg('concaveDiffractionGrating', {
+    cat: 'mirror', more: true, placement: 'centerR', icon: '⌇', label: '凹面光栅',
+    create: (p = {}) => ({
+      type: 'concaveDiffractionGrating',
+      center: p.center || { x: 0, y: 0 }, radius: p.radius ?? 100,
+      a1: p.a1 ?? -Math.PI / 3, a2: p.a2 ?? Math.PI / 3, ccw: p.ccw ?? true,
+      lineDensity: p.lineDensity ?? 1000, slitRatio: p.slitRatio ?? 0.5,
+      customBrightness: p.customBrightness ?? false, brightnesses: p.brightnesses ?? [1, 0.5, 0.5],
+      intersect(o, d) { return intersectArc(o, d, this.center, this.radius, this.a1, this.a2, this.ccw); },
+      interact(ray, hit) { return concaveGratingInteract(ray, hit, this); },
+    }),
+  });
+
+  /* ---------------- 玻璃 ---------------- */
+  reg('planeInterface', {
+    cat: 'glass', placement: 'line', icon: '▭', label: '平面玻璃',
+    create: (p = {}) => ({
+      type: 'planeInterface',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      refIndex: p.refIndex ?? 1.5, cauchyB: p.cauchyB ?? 0.004, partialReflect: p.partialReflect ?? true,
+      intersect(o, d) { return intersectLine(o, d, this.p1, this.p2); },
+      interact(ray, hit, scene) {
+        const t = norm(sub(this.p2, this.p1));
+        const nL = perp(t);
+        const prev = sub(hit.point, mul(norm(ray.dir), 1e-4));
+        const inMaterial = dot(sub(prev, this.p1), nL) > 0;
+        const nMat = ((scene && scene.settings) ? scene.settings.simulateColors : false)
+          ? this.refIndex + this.cauchyB / (ray.wavelength * ray.wavelength * 1e-6)
+          : this.refIndex;
+        return refractInteract(ray, hit, nMat, inMaterial, this.partialReflect);
+      },
+    }),
+  });
+
+  reg('circleGlass', {
+    cat: 'glass', placement: 'centerR', icon: '◯', label: '圆形玻璃',
+    create: (p = {}) => ({
+      type: 'circleGlass',
+      center: p.center || { x: 0, y: 0 }, radius: p.radius ?? 60,
+      refIndex: p.refIndex ?? 1.5, cauchyB: p.cauchyB ?? 0.004, partialReflect: p.partialReflect ?? true,
+      intersect(o, d) { return intersectArc(o, d, this.center, this.radius, 0, Math.PI * 2, true); },
+      interact(ray, hit, scene) {
+        const prev = sub(hit.point, mul(norm(ray.dir), 1e-4));
+        const inMaterial = dist(prev, this.center) < this.radius;
+        const nMat = ((scene && scene.settings) ? scene.settings.simulateColors : false)
+          ? this.refIndex + this.cauchyB / (ray.wavelength * ray.wavelength * 1e-6)
+          : this.refIndex;
+        return refractInteract(ray, hit, nMat, inMaterial, this.partialReflect);
+      },
+    }),
+  });
+
+  reg('glassBlock', {
+    cat: 'glass', placement: 'box', icon: '▩', label: '玻璃块',
+    // verts[i].arc === true 表示该顶点是圆弧中点（verts[i-1]→verts[i]→verts[i+1] 走圆弧），
+    // 于是「多边形」与「带圆弧边的多边形」共用同一套几何。
+    create: (p = {}) => ({
+      type: 'glassBlock',
+      verts: p.verts || [{ x: 0, y: -60 }, { x: 120, y: -60 }, { x: 120, y: 60 }, { x: 0, y: 60 }],
+      refIndex: p.refIndex ?? 1.5, cauchyB: p.cauchyB ?? 0.004, partialReflect: p.partialReflect ?? true,
+      intersect(o, d) { return intersectPath(this, o, d); },
+      interact(ray, hit, scene) {
+        const prev = sub(hit.point, mul(norm(ray.dir), 1e-4));
+        const inMaterial = pointInPath(prev, this.verts, this);
+        const nMat = ((scene && scene.settings) ? scene.settings.simulateColors : false)
+          ? this.refIndex + this.cauchyB / (ray.wavelength * ray.wavelength * 1e-6)
+          : this.refIndex;
+        return refractInteract(ray, hit, nMat, inMaterial, this.partialReflect);
+      },
+    }),
+  });
+
+  reg('idealLens', {
+    cat: 'glass', more: false, placement: 'line', icon: '⌐', label: '理想透镜',
+    create: (p = {}) => ({
+      type: 'idealLens',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 }, focalLength: p.focalLength ?? 100,
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) { return idealLensInteract(ray, hit, this); },
+    }),
+  });
+
+  reg('sphericalLens', {
+    cat: 'glass', more: true, placement: 'axis', icon: '◑', label: '球面透镜',
+    // 真球面：两个球面 + 两条边缘。p1/p2 是光轴上的前后顶点（中心厚度 = |p2-p1|），
+    // 口径 = ±height，面形由 r1/r2 决定（或由焦距 f 反推），折射走真实球面 → 有球差。
+    create: (p = {}) => ({
+      type: 'sphericalLens',
+      p1: p.p1 || { x: -30, y: 0 }, p2: p.p2 || { x: 30, y: 0 },
+      height: p.height ?? 40,
+      defBy: p.defBy ?? 'RR',
+      r1: p.r1 ?? 100, r2: p.r2 ?? -100,
+      focalLength: p.focalLength ?? 100,
+      refIndex: p.refIndex ?? 1.5, cauchyB: p.cauchyB ?? 0.004, partialReflect: p.partialReflect ?? true,
+      verts: p.verts || null,
+      intersect(o, d) { return this.verts ? intersectPath(this, o, d) : null; },
+      interact(ray, hit, scene) {
+        if (!this.verts) return [];
+        const prev = sub(hit.point, mul(norm(ray.dir), 1e-4));
+        const inMaterial = pointInPath(prev, this.verts, this);
+        const nMat = ((scene && scene.settings) ? scene.settings.simulateColors : false)
+          ? this.refIndex + this.cauchyB / (ray.wavelength * ray.wavelength * 1e-6)
+          : this.refIndex;
+        return refractInteract(ray, hit, nMat, inMaterial, this.partialReflect);
+      },
+    }),
+  });
+
+  reg('customGlass', {
+    cat: 'glass', more: true, placement: 'line', icon: '∿', label: '自定义玻璃 y=f(x)',
+    create: (p = {}) => ({
+      type: 'customGlass',
+      p1: p.p1 || { x: -80, y: 0 }, p2: p.p2 || { x: 80, y: 0 },
+      eqn: p.eqn ?? '0.5*sqrt(1-x^2)',
+      sampleStep: p.sampleStep ?? 3,
+      refIndex: p.refIndex ?? 1.5, cauchyB: p.cauchyB ?? 0.004, partialReflect: p.partialReflect ?? true,
+      // 曲线 + 弦围成闭合区域，折射逻辑与玻璃块完全一致
+      intersect(o, d) { return intersectPath(this, o, d, fnCurveVerts(this)); },
+      interact(ray, hit, scene) {
+        const prev = sub(hit.point, mul(norm(ray.dir), 1e-4));
+        const inMaterial = pointInPath(prev, fnCurveVerts(this), this);
+        const nMat = ((scene && scene.settings) ? scene.settings.simulateColors : false)
+          ? this.refIndex + this.cauchyB / (ray.wavelength * ray.wavelength * 1e-6)
+          : this.refIndex;
+        return refractInteract(ray, hit, nMat, inMaterial, this.partialReflect);
+      },
+    }),
+  });
+
+  reg('paramGlass', {
+    cat: 'glass', more: true, placement: 'point', icon: '⟳', label: '参数玻璃',
+    create: (p = {}) => ({
+      type: 'paramGlass',
+      origin: p.origin || { x: 0, y: 0 },
+      pieces: p.pieces || [{ eqnX: '50*cos(t)', eqnY: '50*sin(t)', tMin: 0, tMax: 2 * Math.PI, tStep: 0.02 }],
+      refIndex: p.refIndex ?? 1.5, cauchyB: p.cauchyB ?? 0.004, partialReflect: p.partialReflect ?? true,
+      intersect(o, d) { return intersectPath(this, o, d, paramCurveVerts(this)); },
+      interact(ray, hit, scene) {
+        const prev = sub(hit.point, mul(norm(ray.dir), 1e-4));
+        const inMaterial = pointInPath(prev, paramCurveVerts(this), this);
+        const nMat = ((scene && scene.settings) ? scene.settings.simulateColors : false)
+          ? this.refIndex + this.cauchyB / (ray.wavelength * ray.wavelength * 1e-6)
+          : this.refIndex;
+        return refractInteract(ray, hit, nMat, inMaterial, this.partialReflect);
+      },
+    }),
+  });
+
+  /* ---------------- 正交百叶板 ----------------
+     两片玻璃平板正交贴合，每片板里密排着**垂直于板面**的镜面条（百叶），
+     两片的条方向互相垂直 —— 于是透光锥是「两个方向的倾角都得小」的方锥。
+     参数只有三个：单层厚度 t、条间距 p、板尺寸（由 p1/p2 给出）。 */
+  reg('louver', {
+    cat: 'glass', placement: 'line', icon: '☰', label: '正交百叶',
+    create: (p = {}) => ({
+      type: 'louver',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      thickness: p.thickness ?? 3,       // 单层板厚（= 反光条的"通道长度"，两层贴合 → 总厚 2t）
+      spacing: p.spacing ?? 0.3,         // 相邻反光条的间距
+      // 透光半角 = atan(间距/板厚)。间距必须明显小于板厚才是百叶：
+      // 0.3/0.8 这种「间距比板厚还大」的组合算出来是 ±69°，等于一块玻璃窗（什么都过）。
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      // 2D 截面里没有面外分量，第二层（正交层）自然不起作用，等价于单层百叶
+      interact(ray, hit) { return louverInteract(ray, hit, this, null); },
+    }),
+  });
+
+  reg('louver1', {
+    cat: 'glass', placement: 'line', icon: '≡', label: '单层百叶',
+    create: (p = {}) => ({
+      type: 'louver1',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      thickness: p.thickness ?? 3,       // 板厚（= 通道深度）
+      spacing: p.spacing ?? 0.3,         // 相邻叶片的间距
+      blade: p.blade ?? 0,               // 叶片倾角：剖面内的倾斜，2D 可见
+      azimuth: p.azimuth ?? 0,           // 叶片方位：板面内转向，2D 不可见、3D 可见
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) { return louver1Interact(ray, hit, this, null); },
+    }),
+  });
+
+  /* ---------------- 阻挡 ---------------- */
+  reg('blocker', {
+    cat: 'blocker', placement: 'line', icon: '▮', label: '遮挡块',
+    create: (p = {}) => ({
+      type: 'blocker',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact() { return []; },
+    }),
+  });
+
+  reg('circleBlocker', {
+    cat: 'blocker', placement: 'centerR', icon: '●', label: '圆形遮挡',
+    create: (p = {}) => ({
+      type: 'circleBlocker',
+      center: p.center || { x: 0, y: 0 }, radius: p.radius ?? 60,
+      intersect(o, d) { return intersectArc(o, d, this.center, this.radius, 0, Math.PI * 2, true); },
+      interact() { return []; },
+    }),
+  });
+
+  reg('aperture', {
+    cat: 'blocker', placement: 'line', icon: '⊓', label: '光阑',
+    create: (p = {}) => ({
+      type: 'aperture',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 }, gap: p.gap ?? 0.4,
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) {
+        const total = dist(this.p1, this.p2);
+        if (Math.abs(hit.u - 0.5) * total <= (this.gap * total) / 2) {
+          return [makeChild(hit.point, ray.dir, ray)]; // 缝隙内：通过
+        }
+        return []; // 遮挡
+      },
+    }),
+  });
+
+  reg('grating', {
+    cat: 'blocker', more: false, placement: 'line', icon: '⫴', label: '衍射光栅',
+    create: (p = {}) => ({
+      type: 'grating',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      lineDensity: p.lineDensity ?? 1000, slitRatio: p.slitRatio ?? 0.5,
+      customBrightness: p.customBrightness ?? false, brightnesses: p.brightnesses ?? [1, 0.5, 0.5],
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) { return gratingInteract(ray, hit, this); },
+    }),
+  });
+
+  /* ---------------- 其他（非光学：标注/测量） ---------------- */
+  function passiveDef(extra) {
+    return Object.assign({
+      passive: true,
+      intersect() { return null; }, interact() { return []; },
+    }, extra);
+  }
+
+  reg('ruler', {
+    cat: 'other', placement: 'line', icon: '| |', label: '标尺',
+    // p1 是零点，p2 定方向和长度；scaleInterval = 相邻细刻度间距（场景单位）
+    create: (p = {}) => passiveDef({
+      type: 'ruler', p1: p.p1 || { x: -100, y: 0 }, p2: p.p2 || { x: 100, y: 0 },
+      scaleInterval: p.scaleInterval ?? 10,
+      showNumbers: p.showNumbers ?? true,
+    }),
+  });
+
+  reg('protractor', {
+    cat: 'other', placement: 'centerR', icon: '◜', label: '量角器',
+    // p1 = 圆心，p2 = 零点（0° 方向）；半径 = |p2-p1|。刻度沿逆时针为正（数学正向）
+    create: (p = {}) => {
+      let p1 = p.p1, p2 = p.p2;
+      if (!p1) p1 = p.center ? { x: p.center.x, y: p.center.y } : { x: 0, y: 0 };
+      if (!p2) {
+        const R = p.radius ?? 90;
+        const a = ((p.a1 ?? 0) * Math.PI) / 180;
+        p2 = { x: p1.x + R * Math.cos(a), y: p1.y + R * Math.sin(a) };
+      }
+      return passiveDef({
+        type: 'protractor', p1: { x: p1.x, y: p1.y }, p2: { x: p2.x, y: p2.y },
+        step: p.step ?? 1, showNumbers: p.showNumbers ?? true,
+      });
+    },
+  });
+
+  /* ---------- 偏振片 / 波片：薄平面，可绕自身法线转 ----------
+     角度以「板长方向 t」为 0°、「面外方向 e3」为 90°：
+       2D 侧视里 0° 的轴在纸面内（走 p 偏振）、90° 的轴在纸面外（走 s 偏振），
+       于是单看侧视就知道它现在放的是哪个方向。
+     斜入射时把轴投影到光线垂面再归一 —— 这才是它实际"看到"的偏振方向。 */
+  function plateAxis(o, deg) {
+    const t = norm(sub(o.p2, o.p1));
+    const e3 = o.__e3 ? norm(o.__e3) : { x: 0, y: 0, z: 1 };
+    const a = (deg * Math.PI) / 180;
+    return norm(add(mul(t, Math.cos(a)), mul(e3, Math.sin(a))));
+  }
+
+  // 元件轴 → 光线垂面内的方向（斜入射时是它在横向的投影）
+  function axisOnWave(o, deg, d) {
+    const ax = plateAxis(o, deg);
+    const sh = sub(ax, mul(d, dot(ax, d)));
+    return len(sh) > 1e-7 ? norm(sh) : null;
+  }
+
+  reg('polarizer', {
+    cat: 'polar', placement: 'line', icon: '⇥', label: '偏振片',
+    create: (p = {}) => ({
+      type: 'polarizer',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      axis: p.axis ?? 0,                     // 透光轴，°（0 = 沿板长，90 = 沿纵深）
+      extinction: p.extinction ?? 1e-4,      // 正交分量的漏光比（0 = 理想偏振片）
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) {
+        const d = norm(ray.dir);
+        const sh = axisOnWave(this, this.axis || 0, d);
+        if (!sh || !ray.S) return [makeChild(hit.point, d, ray)];
+        const e = Math.max(0, Math.min(1, this.extinction ?? 1e-4));
+        // 理想偏振片是 Jones diag(1,0)：投影到透光轴，另一分量按 √e 漏一点
+        return [makeChild(hit.point, d, ray, undefined, null,
+          polApply(ray.S, d, d, sh, muDiag(1, Math.sqrt(e))))];
+      },
+    }),
+  });
+
+  reg('waveplate', {
+    cat: 'polar', placement: 'line', icon: '⇄', label: '波片',
+    create: (p = {}) => ({
+      type: 'waveplate',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      retard: p.retard ?? 180,               // 相位差：180 = 半波片，90 = ¼ 波片
+      fastAxis: p.fastAxis ?? 0,             // 快轴方向，°
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) {
+        const d = norm(ray.dir);
+        const sh = axisOnWave(this, this.fastAxis || 0, d);
+        if (!sh || !ray.S) return [makeChild(hit.point, d, ray)];
+        return [makeChild(hit.point, d, ray, undefined, null,
+          polApply(ray.S, d, d, sh, muRetard(((this.retard || 0) * Math.PI) / 180)))];
+      },
+    }),
+  });
+
+  reg('detector', {
+    cat: 'other', placement: 'line', icon: '⊟', label: '探测器',
+    create: (p = {}) => ({
+      type: 'detector',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      // 检偏器：装上之后只能看到透光轴方向的分量（Malus），扫角度就能读出偏振态
+      analyzerOn: p.analyzerOn ?? false,
+      analyzerAxis: p.analyzerAxis ?? 0,
+      // 探测器不阻挡光：命中后原样透过，只记录到达该点的功率
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit, scene) {
+        const sp = raySP(ray);
+        const S = ray.S || [sp.s + sp.p, sp.p - sp.s, 0, 0];
+        const pi = polInfo(S);
+        // 检偏器：把 Stokes 投影到透光轴，得到「透过检偏器后的功率」
+        let pass = pi.s0;
+        if (this.analyzerOn) {
+          const t = norm(sub(this.p2, this.p1));
+          const e3 = this.__e3 ? norm(this.__e3) : { x: 0, y: 0, z: 1 };
+          const a = ((this.analyzerAxis || 0) * Math.PI) / 180;
+          const axis = norm(add(mul(t, Math.cos(a)), mul(e3, Math.sin(a))));
+          const d = norm(ray.dir);
+          let sh = sub(axis, mul(d, dot(axis, d)));
+          if (len(sh) > 1e-7) {
+            sh = norm(sh);
+            // 把 S 转到「透光轴 = 第一基向量」的坐标系，取 (S0+S1)/2 就是通过功率
+            const B = polBasis(d);
+            const psi = Math.atan2(dot(sh, B.e2), dot(sh, B.e1));
+            const Sv = polRot(S, psi);
+            pass = Math.max(0, (Sv[0] + Sv[1]) / 2);
+          } else pass = 0;
+        }
+        if (scene && Array.isArray(scene.__hits)) {
+          scene.__hits.push({
+            obj: this, point: { x: hit.point.x, y: hit.point.y },
+            s: sp.s, p: sp.p, brightness: pi.s0, wavelength: ray.wavelength,
+            S: S.slice(), dop: pi.dop, az: pi.az, ell: pi.ell, pass,
+            ax: this.analyzerOn ? this.analyzerAxis : null,
+          });
+        }
+        return [makeChild(hit.point, ray.dir, ray)];
+      },
+    }),
+  });
+
+  reg('textLabel', {
+    cat: 'other', more: true, placement: 'point', icon: 'A', label: '文本',
+    create: (p = {}) => passiveDef({
+      type: 'textLabel', x: p.x ?? 0, y: p.y ?? 0,
+      text: p.text ?? '文本',
+      // size 是旧字段，保留兼容
+      fontSize: p.fontSize ?? p.size ?? 24,
+      font: p.font ?? 'sans-serif',
+      fontStyle: p.fontStyle ?? 'Normal',
+      alignment: p.alignment ?? 'left',
+      smallCaps: p.smallCaps ?? false,
+      angle: p.angle ?? 0,
+      color: p.color ?? '#e6edf3',
+    }),
+  });
+
+  reg('lineArrow', {
+    cat: 'other', more: true, placement: 'line', icon: '→', label: '箭头',
+    create: (p = {}) => passiveDef({
+      type: 'lineArrow', p1: p.p1 || { x: -100, y: 0 }, p2: p.p2 || { x: 100, y: 0 },
+      arrow: p.arrow ?? true, backArrow: p.backArrow ?? false,
+      headSize: p.headSize ?? 12,
+    }),
+  });
+
+  reg('drawing', {
+    cat: 'other', more: true, placement: 'free', icon: '✎', label: '画笔',
+    // strokes = [[{x,y}, ...], ...]：一次按下-拖动-抬起形成一条笔迹，可多笔
+    create: (p = {}) => passiveDef({
+      type: 'drawing',
+      strokes: Array.isArray(p.strokes) && p.strokes.length ? p.strokes : [p.p1 && p.p2 ? [p.p1, p.p2] : []],
+      width: p.width ?? 3,
+      color: p.color ?? '#a9b6c7',
+    }),
+  });
+
+  reg('customSurface', {
+    cat: 'other', more: true, placement: 'curve', icon: '∿', label: '自定义曲面',
+    create: (p = {}) => passiveDef({
+      type: 'customSurface', p1: p.p1 || { x: -80, y: 0 }, p2: p.p2 || { x: 80, y: 0 }, bulge: p.bulge ?? 40,
+    }),
+  });
+
+  /* ============================== 3D 扩展层 ==============================
+     模型：2D 场景就是 3D 空间里的 z=0 平面。
+       · 元件增加 z（沿平面法向的纵深）与 tiltX / tiltY（绕自身锚点的倾角）；
+       · 立体形状 = 该元件的 2D 轮廓（母线）绕「元件平面内的回转轴」旋转生成的回转面。
+     为什么 2D 逻辑只有一份：射线与回转面必定共面于「过旋转轴且含该射线」的平面，
+     把这个平面当成新的 2D 平面，回转面在其中的截面正好就是那条母线 ——
+     于是 3D 求交可以原样调用元件已有的 2D intersect，只在前后做一次坐标变换。
+     改母线定义，2D 截面与 3D 立体同时改变，不存在第二份几何。
+     z=0 且无倾斜时，回转面在 xy 平面的截面逐点等于原 2D 轮廓。 */
+
+  const FRAME_WM = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const LOCAL_WM = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+
+  // 元件的 2D 锚点：倾斜与纵深都绕它进行
+  function center2d(o) {
+    if (o.p1 && o.p2 && isFinite(o.p1.x) && isFinite(o.p2.x)) return { x: (o.p1.x + o.p2.x) / 2, y: (o.p1.y + o.p2.y) / 2 };
+    if (o.center && isFinite(o.center.x)) return { x: o.center.x, y: o.center.y };
+    if (Array.isArray(o.verts) && o.verts.length) {
+      let sx = 0, sy = 0;
+      for (const v of o.verts) { sx += v.x; sy += v.y; }
+      return { x: sx / o.verts.length, y: sy / o.verts.length };
+    }
+    if (o.origin && isFinite(o.origin.x)) return { x: o.origin.x, y: o.origin.y };
+    if (isFinite(o.x) && isFinite(o.y)) return { x: o.x, y: o.y };
+    if (o.p1 && isFinite(o.p1.x)) return { x: o.p1.x, y: o.p1.y };
+    return { x: 0, y: 0 };
+  }
+
+  /* 元件局部坐标系：e1/e2 张成元件所在平面，e3 为其法向。无倾斜时 e1=(1,0,0)、e2=(0,1,0)。
+     三个姿态角的作用：
+       tiltX / tiltY —— 把整块元件（连同它的口径）转出 2D 平面；
+       spin          —— 绕元件**自身法向**自转，只改口径朝向，元件所在平面不变。 */
+  function frame3(o) {
+    const z = o.z || 0, tx = o.tiltX || 0, ty = o.tiltY || 0, sn = o.spin || 0;
+    const A = center2d(o);
+    if (FRAME_WM) {
+      const c = FRAME_WM.get(o);
+      // 锚点也必须进缓存键：拖动元件后 A 变了，用旧帧会把刚体变换算错
+      if (c && c.z === z && c.tx === tx && c.ty === ty && c.sn === sn && c.A.x === A.x && c.A.y === A.y) return c;
+    }
+    const th = tx * Math.PI / 180, ph = ty * Math.PI / 180;
+    const ct = Math.cos(th), st = Math.sin(th), cp = Math.cos(ph), sp = Math.sin(ph);
+    // R = Ry(ph)·Rx(th)；各基向量即 R 的三列
+    let e1 = V3(cp, 0, -sp);
+    let e2 = V3(st * sp, ct, st * cp);
+    if (sn) {
+      const a = sn * Math.PI / 180, cs = Math.cos(a), ss = Math.sin(a);
+      const f1 = V3(e1.x * cs + e2.x * ss, e1.y * cs + e2.y * ss, e1.z * cs + e2.z * ss);
+      const f2 = V3(e2.x * cs - e1.x * ss, e2.y * cs - e1.y * ss, e2.z * cs - e1.z * ss);
+      e1 = f1; e2 = f2;
+    }
+    const f = { A, z, tx, ty, sn, e1, e2, e3: cross3(e1, e2) };
+    if (FRAME_WM) FRAME_WM.set(o, f);
+    return f;
+  }
+
+  // 2D 点 → 3D（保持元件平面内的相对位置）
+  function P3(o, p) {
+    if (!p) return p;
+    const f = frame3(o);
+    const u = p.x - f.A.x, v = p.y - f.A.y;
+    return V3(f.A.x + u * f.e1.x + v * f.e2.x,
+      f.A.y + u * f.e1.y + v * f.e2.y,
+      f.z + u * f.e1.z + v * f.e2.z);
+  }
+
+  /* 元件局部坐标 → 3D。P3 收的是**世界 2D 点**（内部要先减去锚点），
+     L3 收的是**已经以锚点为原点**的局部点（比如元件 2D interact 返回的子光线原点）。
+     两者混用会把锚点偏移整份丢掉或加两遍 —— 透镜出射光线的 3D 原点因此落在 x≈0。 */
+  function L3(o, p) {
+    if (!p) return p;
+    const f = frame3(o);
+    return V3(f.A.x + p.x * f.e1.x + p.y * f.e2.x,
+      f.A.y + p.x * f.e1.y + p.y * f.e2.y,
+      f.z + p.x * f.e1.z + p.y * f.e2.z);
+  }
+
+  // 2D 方向 → 3D 方向（不含平移）
+  function D3(o, d) {
+    const f = frame3(o);
+    return norm(add(mul(f.e1, d.x), mul(f.e2, d.y)));
+  }
+
+  /* ---- 两种立体生成方式 ----
+     rev   回转体：曲面类元件绕自身平面内的对称轴旋转，球面透镜绕光轴旋转。
+           截面是曲线本身 → 抛物面镜是真旋转抛物面（焦点是一个点）、圆弧镜是真球面、圆形玻璃是真球、
+           球面透镜是真正的双球面片（两个方向同时聚焦，有球差）。
+     extrude 拉伸：**平面类**元件（平面镜、理想透镜、分束镜、界面、光栅、阻挡、探测器…）
+           与**闭合区域**（玻璃块、自定义玻璃、参数玻璃）沿面外方向拉伸。
+           平面镜得到一个立在元件平面里的矩形镜面，玻璃块得到一根真实的条形玻璃。
+     为什么平面类不能也做回转：镜面绕「面内的垂线」旋转会转出一张与该垂线垂直的圆盘，
+     那张盘的法线就落在元件平面内 —— 倾斜它等于绕自身法线自转，倾斜完全失效。
+     拉伸则天然得到「立在元件平面内、法线也在平面内」的镜面，倾斜立刻有意义。
+     两者在 z=0 且无倾斜时，3D 求交结果与 2D 求交逐位一致（见测试 3D=2D 一组）。 */
+  const REV_TYPES = {
+    parabolicMirror: 1, arcMirror: 1, curveMirror: 1, customMirror: 1, paramMirror: 1,
+    customSurface: 1, circleGlass: 1, circleBlocker: 1,
+    /* 球面透镜：轮廓是「两段球面弧 + 两条口径边」围成的闭合区域，绕光轴旋转得到
+       真实的轴对称球面透镜。2D 截面完全不变，但 3D 里它两个方向都聚焦 ——
+       挤出成柱面时只有一个方向有光焦度，另一个方向完全不聚焦。 */
+    sphericalLens: 1,
+  };
+  // 回转体里需要按介质折射的那一类（其余回转体都是反射/阻挡，交互逻辑与 2D 相同）
+  const REV_REFRACT = { sphericalLens: 1 };
+  function isPrism(o) { return !(o && REV_TYPES[o.type]); }
+
+  /* 扫掠面的半宽：取元件自身的尺寸。视图按这个值画出前后面，
+     求交也按这个值裁掉面外过远的光线 —— 于是「画出来的面」就是「参与计算的面」。
+     z=0 平面内的光线在该方向上的偏移恒为 0（元件平面与 z=0 的交线过锚点），
+     所以 2D 基线行为不受影响。 */
+  function sweepHalf(o) {
+    if (!o) return 60;
+    if (o.p1 && o.p2 && isFinite(o.p1.x) && isFinite(o.p2.x)) {
+      return Math.max(20, Math.hypot(o.p2.x - o.p1.x, o.p2.y - o.p1.y) / 2);
+    }
+    if (Array.isArray(o.verts) && o.verts.length) {
+      const A = center2d(o);
+      let m = 20;
+      for (const v of o.verts) m = Math.max(m, Math.hypot(v.x - A.x, v.y - A.y));
+      return m;
+    }
+    if (o.radius) return o.radius;
+    return 60;
+  }
+
+  // 把元件的 2D 几何平移到锚点为原点（棱柱求交要用）；缓存按锚点失效
+  function local2d(o) {
+    const A = center2d(o);
+    if (LOCAL_WM) {
+      const c = LOCAL_WM.get(o);
+      if (c && c.ax === A.x && c.ay === A.y) return c.obj;
+    }
+    // 平移时不能只留 x/y：顶点上还挂着 arc 标记（圆弧段靠它认），丢了就会把弧当成弦
+    const sh = (p) => (p && isFinite(p.x)) ? Object.assign({}, p, { x: p.x - A.x, y: p.y - A.y }) : p;
+    const c2 = Object.assign({}, o, { p1: sh(o.p1), p2: sh(o.p2), p3: sh(o.p3) });
+    if (o.center) c2.center = sh(o.center);
+    if (o.origin) c2.origin = sh(o.origin);
+    if (Array.isArray(o.verts)) c2.verts = o.verts.map(sh);
+    if (LOCAL_WM) LOCAL_WM.set(o, { ax: A.x, ay: A.y, obj: c2 });
+    return c2;
+  }
+
+  /* 回转轴（元件平面内的一条直线）：2D 轮廓绕它旋转成 3D 实体。
+       球面透镜                    → 光轴（前后顶点连线）→ 真球面片，两个方向都聚焦；
+       抛物面镜/曲线镜             → 抛物线自身的对称轴 → 生成旋转抛物面（焦点为一点）；
+       圆弧镜                     → 圆心指向弧顶 → 生成球面；
+       圆形玻璃/圆形阻挡           → 过圆心 → 生成球。 */
+  function revAxis2d(o) {
+    const t = o.type;
+    /* 球面透镜必须绕**光轴**转。若按通用规则绕「垂直于 p1→p2 的线」转，
+       两条球面弧会被扫成一圈圆环，完全不是透镜。
+       轴方向只取 xy 分量：纵深由 frame3 统一处理，混进来会把方向算歪。 */
+    if (t === 'sphericalLens' && o.p1 && o.p2) {
+      const ax2 = o.p2.x - o.p1.x, ay2 = o.p2.y - o.p1.y;
+      const al = Math.hypot(ax2, ay2) || 1;
+      return { A: center2d(o), dir: { x: ax2 / al, y: ay2 / al } };
+    }
+    if (t === 'parabolicMirror' || t === 'curveMirror' || t === 'customMirror' ||
+      t === 'paramMirror' || t === 'customSurface' || t === 'customGlass' || t === 'paramGlass') {
+      const fr = parabolaFrame(o);
+      return { A: fr.V, dir: fr.axis };
+    }
+    if (t === 'arcMirror') {
+      const fr = arcFrame(o);
+      if (!fr.flat) return { A: fr.P, dir: norm(sub(fr.P, fr.C)) };
+    }
+    if (t === 'circleGlass' || t === 'circleBlocker') {
+      // 圆心类元件的几何存在 center 上（不是 x/y），锚点必须取 center，否则轴会落在原点
+      const c = (o.center && isFinite(o.center.x)) ? o.center : { x: o.x || 0, y: o.y || 0 };
+      return { A: { x: c.x, y: c.y }, dir: { x: 1, y: 0 } };
+    }
+    if (o.p1 && o.p2) return { A: mid(o.p1, o.p2), dir: perp(norm(sub(o.p2, o.p1))) };
+    return { A: center2d(o), dir: { x: 1, y: 0 } };
+  }
+
+  /* 把元件几何映射到「轴坐标」：x=沿轴距离 s，y=到轴的垂距 r（刚体变换，形状不变）。
+     闭合轮廓（球面透镜的 verts）也要一起变换 —— 否则求交会拿世界坐标的顶点去和
+     轴坐标的射线比，交点位置整个错位。缓存键取锚点 / 轴方向 / 顶点首尾，
+     几何没变时不再重建（透镜有几十个顶点，每次都重建会把追踪拖垮）。 */
+  const AX_WM = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  function axisCoords(o) {
+    const ra = revAxis2d(o);
+    const A = ra.A, u2 = norm(ra.dir), n2 = perp(u2);
+    const v0 = (Array.isArray(o.verts) && o.verts.length) ? o.verts[0] : null;
+    const sig = A.x + '|' + A.y + '|' + u2.x + '|' + u2.y + '|' +
+      (Array.isArray(o.verts) ? o.verts.length : -1) + '|' +
+      (v0 ? (v0.x + ',' + v0.y) : '') + '|' +
+      (o.p1 ? (o.p1.x + ',' + o.p1.y) : '') + '|' + (o.p2 ? (o.p2.x + ',' + o.p2.y) : '');
+    if (AX_WM) {
+      const hit = AX_WM.get(o);
+      if (hit && hit.sig === sig) return hit.v;
+    }
+    const T = (p) => (p && isFinite(p.x)) ? { x: dot(sub(p, A), u2), y: dot(sub(p, A), n2) } : p;
+    // 顶点上挂着 arc 标记（圆弧段靠它认），变换时必须保留
+    const Tp = (p) => (p && isFinite(p.x)) ? Object.assign({}, p, T(p)) : p;
+    const c = Object.assign({}, o, { p1: Tp(o.p1), p2: Tp(o.p2), p3: Tp(o.p3) });
+    if (o.center) c.center = Tp(o.center);
+    if (o.origin) c.origin = Tp(o.origin);
+    if (Array.isArray(o.verts)) c.verts = o.verts.map(Tp);
+    if (isFinite(o.x) && isFinite(o.y) && !(o.p1 && o.p2)) {
+      const cc = T({ x: o.x, y: o.y });
+      c.x = cc.x; c.y = cc.y;
+    }
+    const out = { A, u2, n2, obj: c };
+    if (AX_WM) AX_WM.set(o, { sig, v: out });
+    return out;
+  }
+
+  /* 3D 射线 × 回转面。返回 {t, point, normal} 与 2D 求交同构。
+     做法：把射线转到「轴坐标」里——x 是沿轴距离 s，y 是到轴的垂距 r——
+     回转面在该坐标下就是那条 2D 母线，于是可以直接调元件已有的 2D 求交。
+
+     容易踩的坑：**斜交光线不在任何一个子午面内**。它在垂直于轴的平面里的垂距
+     ρ(t) = |perp₀ + dPerp·t| 随 t 变化，不是线性的；只有 perp₀ ∥ dPerp（光线落在子午面内）
+     时才能一次求出来。早期版本直接把 ρ 投影到一个固定方向，等于把斜交光线的离轴量
+     整个丢掉，法线因此丢了径向分量（倾斜抛物面反射到错的一侧）。
+     这里改成不动点迭代：用当前径向方向求一次 2D 交点 → 由交点算出真实径向 → 再求，
+     通常 2~3 次就收敛。光线恰在子午面内时第一次即精确，与旧的单次解完全一致。 */
+  function intersect3Rev(o, orig, d) {
+    const f = frame3(o);
+    const ra = revAxis2d(o);
+    const A3 = P3(o, ra.A);
+    const u3 = D3(o, ra.dir);                 // 旋转轴（3D 单位向量）
+    const ds = dot(d, u3);
+    const P0 = sub(orig, A3);
+    const s0 = dot(P0, u3);
+    const perp0 = sub(P0, mul(u3, s0));
+    const dPerp = sub(d, mul(u3, ds));
+    const dl = len(dPerp);
+    const ax = axisCoords(o);
+
+    // 初始径向：光线在子午面内时它就是最终的径向，一次即准
+    let radHat;
+    const pl = len(perp0);
+    if (pl > 1e-12) radHat = mul(perp0, 1 / pl);
+    else if (dl > 1e-12) radHat = mul(dPerp, 1 / dl);
+    else radHat = D3(o, perp(norm(ra.dir)));
+
+    let h2 = null, t = 0;
+    /* 迭代到不动点：radHat 收敛到命中点的真实径向。
+       收敛判据用「径向方向的改变量」，斜交光线一般 4~6 次就落到机器精度。
+       光线恰在子午面内时第一次就精确（moved=0，直接跳出）。 */
+    for (let it = 0; it < 32; it++) {
+      const rho0 = dot(perp0, radHat);
+      const drho = dot(dPerp, radHat);
+      const dd = Math.hypot(ds, drho);
+      if (!(dd > 1e-12)) return null;
+      // 2D 方向单位化；注意 2D 参数是「沿单位方向走的距离」，需再除以 dd 才是 3D 参数
+      const hh = ax.obj.intersect({ x: s0, y: rho0 }, { x: ds / dd, y: drho / dd });
+      if (!hh) return null;
+      h2 = hh; t = hh.t / dd;
+
+      const q = sub(add(orig, mul(d, t)), A3);
+      const pv = sub(q, mul(u3, dot(q, u3)));
+      const rr = len(pv);
+      if (!(rr > 1e-12)) break;
+      const next = mul(pv, 1 / rr);
+      const moved = len(sub(next, radHat));
+      radHat = next;
+      if (dl < 1e-12) break;                  // 平行于轴：径向恒定，无需再迭代
+      if (moved < 1e-15) break;
+    }
+
+    const point = add(orig, mul(d, t));
+    // 法线的径向基取「命中点处的真实径向」：轴坐标是刚体变换，法线的 r 分量自带正负
+    let n = norm(add(mul(u3, h2.normal.x), mul(radHat, h2.normal.y)));
+    if (dot(d, n) > 0) n = mul(n, -1);
+    return { t, point, normal: n, frame: f };
+  }
+
+  /* 3D 射线 × 棱柱（闭合区域沿 e3 挤出）。
+     平移对称意味着面外分量守恒：把射线投影到元件平面里求 2D 交点，
+     再按「平面内行进速度 = |d 的平面内分量|」把 2D 参数换算成 3D 参数。
+     z=0 且无倾斜时平面内分量恰为 1，于是 t 与 2D 求交完全相同。 */
+  function intersect3Prism(o, orig, d) {
+    const f = frame3(o);
+    const A3 = P3(o, center2d(o));
+    const e1 = f.e1, e2 = f.e2;
+    const p = sub(orig, A3);
+    const g1 = dot(d, e1), g2 = dot(d, e2);
+    const g = Math.hypot(g1, g2);
+    if (g < 1e-12) return null;              // 正对端面：薄壁近似下不计命中
+    const h2 = local2d(o).intersect({ x: dot(p, e1), y: dot(p, e2) }, { x: g1 / g, y: g2 / g });
+    if (!h2) return null;
+    const t = h2.t / g;
+    if (!(t > 0)) return null;
+    const point = add(orig, mul(d, t));
+    // 口径：面外偏移超过元件自身尺寸就不属于这张面（与视图画出的前后面同尺寸）
+    const off = dot(sub(point, A3), f.e3);
+    if (Math.abs(off) > sweepHalf(o) + 1e-9) return null;
+    let n = norm(add(mul(e1, h2.normal.x), mul(e2, h2.normal.y)));
+    if (dot(d, n) > 0) n = mul(n, -1);
+    return { t, point, normal: n, frame: f };
+  }
+
+  function intersect3(o, orig, d) {
+    return isPrism(o) ? intersect3Prism(o, orig, d) : intersect3Rev(o, orig, d);
+  }
+
+  /* 棱柱的物理交互：把射线与命中原样搬进元件的 2D 平面里算，再把结果搬回 3D。
+     这样玻璃块/球面透镜的折射逻辑与 2D 是同一份代码，不存在第二份 Snell 实现。 */
+  function prismInteract3(o, ray, hit, scene) {
+    const f = frame3(o);
+    const A3 = P3(o, center2d(o));
+    const e1 = f.e1, e2 = f.e2, e3 = f.e3;
+    const toL = (p) => { const v = sub(p, A3); return { x: dot(v, e1), y: dot(v, e2) }; };
+    const dL = (v) => ({ x: dot(v, e1), y: dot(v, e2) });
+    const lo = local2d(o);
+    const lp = toL(ray.origin), ld = dL(ray.dir);
+    const g = Math.hypot(ld.x, ld.y) || 1;
+    // 偏振：局部 2D 法线丢掉面外分量，直接在里面算 s/p 会把参考系弄错，
+    // 所以这里把 S 摘掉（S0 仍按 2D 的亮度逻辑走），出来后用 polDirRot 整体搬回去。
+    const localRay = Object.assign({}, ray, { origin: lp, dir: { x: ld.x / g, y: ld.y / g }, S: null });
+    const localHit = Object.assign({}, hit, { point: toL(hit.point), normal: dL(hit.normal) });
+    const kids = lo.interact(localRay, localHit, scene) || [];
+    const zComp = dot(ray.dir, e3);          // 面外分量沿挤出方向守恒
+    const out = [];
+    for (const k of kids) {
+      const kd = { x: k.dir.x * g, y: k.dir.y * g };
+      const dir3 = norm(add(add(mul(e1, kd.x), mul(e2, kd.y)), mul(e3, zComp)));
+      const S = ray.S ? polDirRot(ray.S, ray.dir, dir3) : null;
+      out.push(Object.assign({}, k, { origin: L3(o, k.origin), dir: dir3, S }));
+    }
+    return out;
+  }
+
+  /* 薄壁 + 有光焦度的元件（理想透镜 / 理想镜）
+     几何上仍是「沿面外法向延伸的平面」（与棱柱同一套求交），
+     但物理交互必须在 3D 里直接算：棱柱的「面外分量守恒」只对镜面成立，
+     对透镜会丢掉环向（沿 __e3）的光焦度，导致离面平行光聚成一条焦线而不是一个点。 */
+  const THIN_TYPES = { idealLens: 1, idealMirror: 1 };
+  function isThin3d(o) { return !!(o && THIN_TYPES[o.type]); }
+  /* 正交百叶板的几何是「平面沿面外方向扫掠」（与棱柱同一套求交），
+     但物理交互必须拿到**面外分量**才能判断第二层是否挡光 —— 棱柱那套
+     "面外分量守恒"等于把第二层当透明。所以单独给它一条 3D 交互路径。 */
+  const LOUVER3_TYPES = { louver: 1, louver1: 1 };
+
+  /* 偏振元件（偏振片 / 波片 / 带检偏器的探测器）在 3D 里必须绕开棱柱那条路径：
+     棱柱为了避开"局部 2D 法线丢面外分量"的问题，会把 S 摘掉再整体搬回去，
+     这样做相当于把这些元件当透明 —— 偏振片的 Mueller 就白算了。
+     它们的轴本来就是板面内的方向 cos(a)·t + sin(a)·e3，3D 里同样定义良好。 */
+  const POL3_TYPES = { polarizer: 1, waveplate: 1, detector: 1 };
+
+  /* 回转折射体（球面透镜）的 3D 交互。
+     折射公式本身是纯向量的（Snell 向量式 + Fresnel），只要给它 3D 法线就能直接算，
+     不需要另写一套。唯一要判断的是「入射点落在介质的哪一侧」——
+     把命中点沿入射方向退回一点、投影到轴坐标，再调同一份 2D 内外判定。 */
+  function revInteract3(o, ray, hit, scene) {
+    const ra = revAxis2d(o);
+    const A3 = P3(o, ra.A);
+    const u3 = D3(o, ra.dir);
+
+    const qb = sub(sub(hit.point, mul(norm(ray.dir), 1e-4)), A3);
+    const sb = dot(qb, u3);
+    const pb = sub(qb, mul(u3, sb));
+
+    // 命中点处的真实径向，与 intersect3Rev 用同一套约定
+    const q = sub(hit.point, A3);
+    const rh = sub(q, mul(u3, dot(q, u3)));
+    const rl = len(rh);
+    let radHat;
+    if (rl > 1e-12) radHat = mul(rh, 1 / rl);
+    else {
+      const pl = len(pb);
+      radHat = pl > 1e-12 ? mul(pb, 1 / pl) : D3(o, perp(norm(ra.dir)));
+    }
+
+    const ax = axisCoords(o);
+    const inMaterial = pointInPath({ x: sb, y: dot(pb, radHat) }, ax.obj.verts, ax.obj);
+    const simC = !!((scene && scene.settings) ? scene.settings.simulateColors : false);
+    const nMat = simC
+      ? o.refIndex + (o.cauchyB || 0) / (ray.wavelength * ray.wavelength * 1e-6)
+      : o.refIndex;
+    return refractInteract(ray, { point: hit.point, normal: hit.normal }, nMat, inMaterial, o.partialReflect);
+  }
+
+  /* 3D 交互代理：把元件的 2D 端点换成 3D 端点，物理函数（反射/折射/透镜）原样复用。
+     三类元件挂三种交互：
+       · 棱柱（玻璃块/自定义玻璃…）→ 平面内算、面外分量守恒；
+       · 薄壁有光焦度（理想透镜/镜）→ 3D 里直接算；
+       · 回转折射体（球面透镜）   → 3D 法线 + Snell，介质侧用轴坐标判。 */
+  function proxy3(o) {
+    const f = frame3(o);
+    const c = Object.assign({}, o, {
+      p1: P3(o, o.p1), p2: P3(o, o.p2), p3: P3(o, o.p3),
+      __e3: f.e3, __frame: f,
+      /* 指回场景里的原始对象。代理只是个临时壳，但 interact 里 push 到 __hits 的
+         `this` 是它 —— 上层（探测器读数）按 `h.obj === 元件` 过滤时会对不上，
+         3D 下读数会永远为 0。任何"从 hit.obj 反查元件"的地方都要先脱壳。 */
+      __src: o,
+    });
+    if (o.center) c.center = P3(o, o.center);
+    if (o.origin) c.origin = P3(o, o.origin);
+    // 回转体的轮廓不能按平面映射（它不在这张平面上），交互走 revInteract3 自己取轴坐标
+    if (Array.isArray(o.verts) && isPrism(o)) c.verts = o.verts.map((v) => P3(o, v));
+    if (isFinite(o.x) && isFinite(o.y) && !(o.p1 && o.p2)) {
+      const c3 = P3(o, { x: o.x, y: o.y });
+      c.x = c3.x; c.y = c3.y;
+    }
+    if (LOUVER3_TYPES[o.type]) {
+      c.interact = (ray, hit) => (o.type === 'louver1'
+        ? louver1Interact(ray, hit, c, f.e3)
+        : louverInteract(ray, hit, c, f.e3));
+    } else if (POL3_TYPES[o.type]) {
+      /* 偏振元件在 3D 里必须自己算：棱柱那条路径会把 S 摘掉（局部 2D 法线丢了面外分量），
+         偏振片的 Mueller 就白算了。它们的「轴」是板面内的方向  cos(a)·t + sin(a)·e3，
+         3D 里同样定义良好，所以直接复用 2D 的 interact —— this 指向代理，
+         p1/p2 已是 3D 端点、__e3 也已就位。 */
+      c.interact = o.interact;
+    } else if (isPrism(o)) {
+      if (!isThin3d(o)) c.interact = (ray, hit, scene) => prismInteract3(o, ray, hit, scene);
+    } else if (REV_REFRACT[o.type]) {
+      c.interact = (ray, hit, scene) => revInteract3(o, ray, hit, scene);
+    }
+    return c;
+  }
+
+  /* ------------------------------ 3D 发射 ------------------------------
+     默认发真正的三维光场（settings.emit3d !== false）：
+       pointSource / angleSource → 绕自身朝向的**光锥**，spread=360 时退化成**整球**。
+         两种都按**立体角均匀**采样（球：cosθ 均匀 = Fibonacci 球；锥：cosθ 在 [cosα,1] 均匀），
+         所以放大张角不会在轴附近堆积光线。
+       beam → 口径沿面外方向并排若干排，形成方柱状平行光束（单排就是一张"光片"，不是光束）。
+     其余类型，以及 settings.emit3d = false 时，退回「2D 扇 × 坐标映射」——
+     那种情况下 3D 追踪与 2D 逐点相等，回归测试靠它做对照。
+
+     注意：锥/球一旦打开，2D 截面里画的那把光扇**不再是 3D 光线的子集**。
+     "2D 是 3D 的侧视"说的是几何（元件都在同一张竖直平面上、位置逐点重合），
+     不是光线一一对应；要逐点对应就把 emit3d 关掉。 */
+  const GOLDEN_ANG = Math.PI * (3 - Math.sqrt(5));
+
+  /* 以 a 为轴、hint 为参考建正交基。q 尽量贴近 hint，
+     于是锥的 φ=0 子午线落在元件平面内 —— 侧视时能看到光锥的轮廓。 */
+  function perpBasis3(a, hint) {
+    let q = sub(hint, mul(a, dot(hint, a)));
+    let l = len(q);
+    if (!(l > 1e-6)) {
+      const alt = Math.abs(a.z || 0) < 0.9 ? V3(0, 0, 1) : V3(1, 0, 0);
+      q = sub(alt, mul(a, dot(alt, a)));
+      l = len(q) || 1;
+    }
+    q = mul(q, 1 / l);
+    return { p: norm(cross3(q, a)), q };
+  }
+
+  // 点光源 / 角度光源：光锥（或整球）
+  function coneSource3(o, S) {
+    const N = Math.max(1, Math.round((S.rayDensity ?? 0.1) * 500));
+    const spread = Math.max(0, Math.min(360, o.spread ?? 360));
+    const rot = (o.rot || 0) * Math.PI / 180;
+    const a = norm(D3(o, { x: Math.sin(rot), y: Math.cos(rot) }));
+    const B = perpBasis3(a, frame3(o).e3);
+    const origin = P3(o, { x: o.x ?? 0, y: o.y ?? 0 });
+    const wl = defaultWavelengthOf(S, o);
+    const br = Math.min((o.brightness ?? 1) / N, 1);
+    const rays = [];
+    const push = (dir) => rays.push(applySourcePol({ origin, dir, wavelength: wl, brightness: br }, o));
+    if (spread >= 360 - 1e-9) {
+      for (let i = 0; i < N; i++) {
+        const u = 1 - (2 * (i + 0.5)) / N;          // cosθ 均匀 → 球面上均匀
+        const r = Math.sqrt(Math.max(0, 1 - u * u));
+        const ph = i * GOLDEN_ANG;
+        push(norm(add(add(mul(a, u), mul(B.p, r * Math.cos(ph))), mul(B.q, r * Math.sin(ph)))));
+      }
+    } else {
+      const cosA = Math.cos(spread * Math.PI / 360);          // half = spread/2
+      for (let i = 0; i < N; i++) {
+        const ct = N === 1 ? 1 : 1 - ((i + 0.5) / N) * (1 - cosA);
+        const st = Math.sqrt(Math.max(0, 1 - ct * ct));
+        const ph = i * GOLDEN_ANG;
+        push(norm(add(add(mul(a, ct), mul(B.p, st * Math.cos(ph))), mul(B.q, st * Math.sin(ph)))));
+      }
+    }
+    return rays;
+  }
+
+  // 光束：口径从"一条线"扩成"一个方孔"，沿纵深方向补排
+  function columnBeam3(o, S) {
+    const A = P3(o, o.p1), B = P3(o, o.p2);
+    const span = sub(B, A);
+    const L = len(span);
+    const axis = L > 1e-9 ? mul(span, 1 / L) : V3(1, 0, 0);
+    const across = frame3(o).e3;                       // 面外方向（单位向量）
+    const dir0 = D3(o, perp(norm(sub(o.p2, o.p1))));   // 与 2D 同向
+    const wl = defaultWavelengthOf(S, o);
+    // 方孔：两个方向用同样的线密度，光线数按面积增长；亮度按面积摊薄。
+    // 每边封顶 80（6400 条），否则高密度时光束一个元件就能吃掉整个 maxRays 预算。
+    const N = Math.min(80, Math.max(1, Math.round(L * (S.rayDensity ?? 0.1))));
+    const M = N;
+    const br = (o.brightness ?? 1) / (N * M);
+    const rays = [];
+    for (let i = 0; i < N; i++) {
+      const s = ((i + 0.5) / N) * L;
+      for (let j = 0; j < M; j++) {
+        const off = ((j + 0.5) / M - 0.5) * L;
+        const org = add(add(A, mul(axis, s)), mul(across, off));
+        rays.push(applySourcePol({ origin: org, dir: dir0, wavelength: wl, brightness: br }, o));
+      }
+    }
+    return rays;
+  }
+
+  function emit3(o, S) {
+    const use3 = !S || S.emit3d !== false;
+    const t = o.type;
+    if (use3 && (t === 'pointSource' || t === 'angleSource')) return coneSource3(o, S);
+    if (use3 && t === 'beam' && !(o.emisAngle > 0)) return columnBeam3(o, S);
+    const seeds = (typeof o.emit === 'function' ? o.emit(S) : null) || [];
+    const out = [];
+    for (const s of seeds) {
+      out.push(Object.assign({}, s, { origin: P3(o, s.origin), dir: D3(o, s.dir) }));
+    }
+    return out;
+  }
+
+  /* ===================== 追踪主循环 ===================== */
+  function trace(scene) {
+    const S = scene.settings || {};
+    // 公式属性在追踪前统一求解（几何、绘制、命中都会读到最新的数值）
+    resolveExpressions(scene.objects || [], scene.scope);
+    syncDerivedGeometry(scene.objects || []);
+    const cutoff = S.cutoff ?? 0.01;
+    const maxDepth = S.maxDepth ?? 40;
+    const maxRays = S.maxRays ?? 20000;
+    const FAR = S.far ?? 6000;
+    const out = [];
+    const queue = [];
+    const hitLog = [];
+    const ctx = Object.assign({}, scene, { __hits: hitLog });
+
+    /* 3D 分支：同一套主循环，只把「发射 / 求交 / 交互」三处换成升维版本。
+       2D 分支走的仍是原来的对象与方法，行为逐位不变。 */
+    const is3 = !!scene.dim3;
+    const _p3 = is3 ? new Map() : null;
+    const asObj3 = (o) => {
+      if (!is3) return o;
+      let p = _p3.get(o);
+      if (!p) { p = proxy3(o); _p3.set(o, p); }
+      return p;
+    };
+
+    // src / idx 标记「第几个光源的第几条发射光线」：成像与观察者模式靠它认领相邻光线
+    for (let si = 0; si < scene.objects.length; si++) {
+      const o = scene.objects[si];
+      if (o.isSource && typeof o.emit === 'function') {
+        const seeds = (is3 ? emit3(o, S) : o.emit(S)) || [];
+        for (let j = 0; j < seeds.length; j++) {
+          const s = seeds[j];
+          const sp = { s: s.bs !== undefined ? s.bs : s.brightness * 0.5, p: s.bp !== undefined ? s.bp : s.brightness * 0.5 };
+          const S0 = s.S || [s.brightness, sp.p - sp.s, 0, 0];
+          queue.push({
+            path: [s.origin], origin: s.origin, dir: s.dir,
+            wavelength: s.wavelength, brightness: s.brightness, bs: sp.s, bp: sp.p, depth: 0,
+            S: S0,
+            /* segS：**每一段**的 Stokes（第 i 段 ↔ points[i]→points[i+1]）。
+               终端 ray 的 S 只是末态，画"逐段偏振色"必须靠这份数组。
+               长度恒等于「段数」= points.length - 1。 */
+            segS: [S0],
+            src: si, idx: j,
+          });
+        }
+      }
+    }
+
+    let n = 0;
+    while (queue.length && n < maxRays) {
+      const r = queue.shift();
+      n++;
+      if (r.brightness < cutoff) continue;
+      if (r.depth >= maxDepth) {
+        out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth });
+        continue;
+      }
+      let best = null;
+      for (const o of scene.objects) {
+        if (o.passive) continue;
+        if (o.isSource) continue;
+        if (typeof o.intersect !== 'function') continue;
+        const h = is3 ? intersect3(o, r.origin, r.dir) : o.intersect(r.origin, r.dir);
+        if (h && h.t > 1e-6 && (!best || h.t < best.t)) best = { ...h, obj: o };
+      }
+      if (!best) {
+        out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth });
+        continue;
+      }
+      const point = best.point;
+      const iobj = asObj3(best.obj);
+      const children = iobj.interact(
+        { origin: r.origin, dir: r.dir, wavelength: r.wavelength, brightness: r.brightness, bs: r.bs, bp: r.bp, S: r.S, depth: r.depth },
+        best, ctx
+      );
+      if (!children || children.length === 0) {
+        out.push({ points: [...r.path, point], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: false, depth: r.depth });
+        continue;
+      }
+      let emitted = false;
+      for (const c of children) {
+        if (!c) continue;
+        /* 子光线已经弱到截断线以下时，别把**整条路径**丢掉 —— 否则"衰减发生在下一步"
+           会被画成"这一步之前就没有光"（偏振片正交消光时最明显：第一片到第二片之间
+           明明有光，却被整条抹掉）。改成把路径画到命中点为止的终止光线。 */
+        if (!(c.brightness >= cutoff)) {
+          if (!emitted) {
+            out.push({ points: [...r.path, point], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: false, depth: r.depth });
+            emitted = true;
+          }
+          continue;
+        }
+        emitted = true;
+        queue.push({
+          path: [...r.path, point], origin: c.origin, dir: c.dir,
+          wavelength: c.wavelength, brightness: c.brightness, bs: c.bs, bp: c.bp, S: c.S, depth: r.depth + 1,
+          segS: [...r.segS, c.S],
+          src: r.src, idx: r.idx,
+        });
+      }
+    }
+    return { rays: out, rayCount: n, hits: hitLog };
+  }
+
+  /* ===================== 视图模式：延长线 / 像点 / 观察者 =====================
+     三种模式都建立在「把光线拆成段」上：
+       · extended —— 每段向前后各自无限延长（虚线），露出虚像/本该去的方向；
+       · images   —— 把同一光源的相邻两条光线的「末段」求交，交点即像点；
+       · observer —— 只画穿过观察者瞳孔的光线，另加一条指向像点的蓝色视线。
+     相邻关系用 trace() 记下的 src(光源序号) + idx(发射序号) 认领。 */
+
+  function lineIntersectionX(a1, d1, a2, d2) {
+    const den = cross(d1, d2);
+    if (!isFinite(den) || Math.abs(den) < 1e-12) return null;
+    const t = cross(sub(a2, a1), d2) / den;
+    if (!isFinite(t)) return null;
+    return add(a1, mul(d1, t));
+  }
+
+  // 光线折线 → 可绘制的段（带单位方向）
+  function raySegments(ray) {
+    const pts = (ray && ray.points) || [];
+    const out = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p1 = pts[i], p2 = pts[i + 1];
+      const L = dist(p1, p2);
+      if (!(L > 1e-9)) continue;
+      out.push({
+        p1: { x: p1.x, y: p1.y }, p2: { x: p2.x, y: p2.y },
+        dir: { x: (p2.x - p1.x) / L, y: (p2.y - p1.y) / L }, len: L,
+        first: i === 0, last: i === pts.length - 2,
+        S: (ray.segS && ray.segS[i]) || ray.S,   // 这一段自己的偏振态（没有 segS 的老数据退回末态）
+      });
+    }
+    return out;
+  }
+
+  /* 同一「光源 + 发射序号」可能因分束/部分反射产生多条终端光线，
+     只取最亮的一条作为该方向上的代表，避免相邻配对时重复计数。 */
+  function terminalRays(traced) {
+    const map = new Map();
+    for (const r of ((traced && traced.rays) || [])) {
+      if (!r.points || r.points.length < 2) continue;
+      const key = (r.src ?? 0) + ':' + (r.idx ?? 0);
+      const cur = map.get(key);
+      if (!cur || (r.brightness || 0) > (cur.brightness || 0)) map.set(key, r);
+    }
+    const arr = [...map.values()];
+    arr.sort((a, b) => ((a.src ?? 0) - (b.src ?? 0)) || ((a.idx ?? 0) - (b.idx ?? 0)));
+    return arr;
+  }
+
+  function terminalSegmentOf(ray) {
+    const n = ray.points.length;
+    const p1 = ray.points[n - 2], p2 = ray.points[n - 1];
+    const L = dist(p1, p2);
+    const dir = L > 1e-9 ? { x: (p2.x - p1.x) / L, y: (p2.y - p1.y) / L } : { x: 1, y: 0 };
+    const escaped = !!ray.escaped;
+    const endVec = escaped ? { x: dir.x, y: dir.y } : sub(p2, p1);
+    return {
+      src: ray.src ?? 0, idx: ray.idx ?? 0, p1, p2, dir, escaped,
+      lenSq: escaped ? Infinity : dot(endVec, endVec),
+      endVec, brightness: ray.brightness || 0, wavelength: ray.wavelength,
+    };
+  }
+
+  /* 像点分类（与原版一致）：
+       交点落在段起点后方   → 虚像（光线反向延长才相交）
+       落在段内            → 实像（光线真正在此相交）
+       落在段终点之外      → 虚物（交点被物体挡住了） */
+  function classifyImage(seg, X) {
+    const iv = sub(X, seg.p1);
+    const d = dot(iv, seg.endVec);
+    if (d < 0) return 'virtualImage';
+    if (d < seg.lenSq) return 'realImage';
+    return 'virtualObject';
+  }
+
+  /* 像点：opts.pixelTol = 相邻两次交点允许的跳变（世界单位，约 5 屏幕像素） */
+  function computeImagePoints(traced, opts = {}) {
+    const tol = opts.pixelTol ?? 5;
+    const includeVirtualObject = opts.includeVirtualObject !== false;
+    const segs = terminalRays(traced).map(terminalSegmentOf);
+    const pts = [];
+    let prev = null, prevX = null;
+    for (const s of segs) {
+      const adjacent = prev && prev.src === s.src && prev.idx + 1 === s.idx;
+      if (!adjacent) { prev = s; prevX = null; continue; }
+      const X = lineIntersectionX(prev.p1, prev.dir, s.p1, s.dir);
+      if (X) {
+        if (prevX && dist(X, prevX) < tol) {
+          const type = classifyImage(s, X);
+          if (type !== 'virtualObject' || includeVirtualObject) {
+            pts.push({
+              x: X.x, y: X.y, type,
+              alpha: Math.min(1, 0.5 * ((s.brightness || 0) + (prev.brightness || 0))),
+            });
+          }
+        }
+        prevX = X;
+      }
+      prev = s;
+    }
+    return pts;
+  }
+
+  // 直线与圆的两个交点中，沿光线方向「先碰到」的那个（观察者瞳孔近侧）
+  function nearCircleHit(seg, cx, cy, r) {
+    const f = { x: seg.p1.x - cx, y: seg.p1.y - cy };
+    const b = 2 * (f.x * seg.dir.x + f.y * seg.dir.y);
+    const c = f.x * f.x + f.y * f.y - r * r;
+    const disc = b * b - 4 * c;
+    if (disc < 0) return null;
+    const sq = Math.sqrt(disc);
+    const t1 = (-b - sq) / 2, t2 = (-b + sq) / 2;
+    const ts = [t1, t2].filter((t) => t >= -1e-9).sort((x, y) => x - y);
+    if (!ts.length) return null;
+    const t = ts[0];
+    if (t > seg.len + 1e-9) return null;          // 瞳孔在光线够不到的地方
+    return { x: seg.p1.x + seg.dir.x * t, y: seg.p1.y + seg.dir.y * t, t };
+  }
+
+  /* 观察者模式：返回 { seen: 瞳孔内的视线, images: 像点 }
+     seen[i] = { from, to, dir, infinite } —— infinite 表示「朝 -dir 无限远」的虚线 */
+  function computeObserved(traced, observer, opts = {}) {
+    const tol = opts.pixelTol ?? 5;
+    if (!observer) return { seen: [], images: [] };
+    const cx = observer.x ?? observer.c?.x ?? 0;
+    const cy = observer.y ?? observer.c?.y ?? 0;
+    const r = observer.r ?? observer.radius ?? 30;
+    const segs = terminalRays(traced).map(terminalSegmentOf);
+    const seen = [], images = [];
+    let prev = null, prevX = null;
+    for (const s of segs) {
+      const adj = prev && prev.src === s.src && prev.idx + 1 === s.idx;
+      const X = adj ? lineIntersectionX(prev.p1, prev.dir, s.p1, s.dir) : null;
+      const near = X && prevX && dist(X, prevX) < tol;
+      const op = nearCircleHit(s, cx, cy, r);
+      if (op) {
+        const toOrigin = { x: s.p1.x - op.x, y: s.p1.y - op.y };
+        const dOrig = Math.hypot(toOrigin.x, toOrigin.y);
+        const dirToOrigin = dOrig > 1e-9 ? { x: toOrigin.x / dOrig, y: toOrigin.y / dOrig } : null;
+        // 像点在「从瞳孔朝光源」这条射线上 = 光确实是从那个方向来的
+        const towardImage = X && dirToOrigin &&
+          dot(sub(X, op), dirToOrigin) > 0 &&
+          Math.abs(cross(sub(X, op), dirToOrigin)) < Math.max(1e-6, 0.02 * dist(X, op));
+        if (near && towardImage && dOrig > tol * 1e-2) {
+          const type = classifyImage(s, X);
+          if (type !== 'virtualObject') {
+            images.push({ x: X.x, y: X.y, type, alpha: Math.min(1, s.brightness || 0) });
+          }
+          seen.push({ from: op, to: X, dir: null, infinite: false, brightness: s.brightness || 0 });
+        } else if (dirToOrigin) {
+          seen.push({ from: op, to: null, dir: dirToOrigin, infinite: true, brightness: s.brightness || 0 });
+        }
+      }
+      prev = s;
+      if (X) prevX = X;
+    }
+    return { seen, images };
+  }
+
+  /* ===================== 正确亮度：色调映射 =====================
+     光层里累加出来的是「线性光」RGB，可以远大于 1。这里把它压回 0..1 的显示色。
+     四种模式与原版（FloatColorRenderer 的片元着色器）一致：
+       linear              超出 1 时按最大分量整体归一化 —— 保色相，高光趋白
+       linearRGB           不归一化，逐通道截断 —— 容易过曝成白块
+       reinhard            L' = L/(1+L) 做色调压缩 —— 高光柔和，适合亮度跨度大的场景
+       colorizedIntensity  亮度 → 对数彩虹色阶 —— 用来看功率分布而不是"看到光"
+     返回 [r, g, b, a]，均为 0..1（sRGB）。 */
+
+  // 亮度 → 色阶（对数标尺，1 为基准）。低亮度端逐渐透明/变暗。
+  function intensityRamp(v) {
+    const stops = [
+      [1e-7, 0.00, 0.00, 0.00],
+      [1e-4, 0.30, 0.00, 0.30],   // 紫
+      [1e-3, 0.00, 0.00, 1.00],   // 蓝
+      [1e-2, 0.00, 1.00, 1.00],   // 青
+      [1e-1, 0.00, 1.00, 0.00],   // 绿
+      [1, 1.00, 1.00, 0.00],      // 黄
+      [10, 1.00, 0.50, 0.00],     // 橙
+      [100, 1.00, 0.00, 0.00],    // 红
+    ];
+    if (v <= stops[0][0]) return [0, 0, 0, 0];
+    if (v >= stops[stops.length - 1][0]) return [1, 0, 0, 1];
+    for (let i = 0; i < stops.length - 1; i++) {
+      const a = stops[i], b = stops[i + 1];
+      if (v <= b[0]) {
+        const t = (Math.log(v) - Math.log(a[0])) / (Math.log(b[0]) - Math.log(a[0]));
+        return [
+          a[1] + (b[1] - a[1]) * t,
+          a[2] + (b[2] - a[2]) * t,
+          a[3] + (b[3] - a[3]) * t,
+          1,
+        ];
+      }
+    }
+    return [1, 0, 0, 1];
+  }
+
+  /* gamma 1/2.2 查表：每帧要过百万像素，Math.pow 是这里的大头。
+     0..4 的输入量化到 4096 级，肉眼看不出差别；超过 4 的（极少）退回真 pow。 */
+  const GAMMA_MAX = 4;
+  const GAMMA_LUT_N = 4096;
+  const GAMMA_LUT = (() => {
+    const a = new Float32Array(GAMMA_LUT_N + 1);
+    for (let i = 0; i <= GAMMA_LUT_N; i++) a[i] = Math.pow((i / GAMMA_LUT_N) * GAMMA_MAX, 1 / 2.2);
+    return a;
+  })();
+  function gammaFast(v) {
+    if (!(v > 0)) return 0;
+    if (v >= GAMMA_MAX) return Math.pow(v, 1 / 2.2);
+    return GAMMA_LUT[(v * (GAMMA_LUT_N / GAMMA_MAX)) | 0];
+  }
+
+  /* 免分配的色调映射：结果写进 out（长度 ≥ 4）。
+     颜色模式语义与 toneMapColor 完全一致，只是给渲染主循环用。 */
+  function toneMapInto(out, mode, r, g, b) {
+    const m = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    if (!(m > 0)) { out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 0; return out; }
+    const mc = m > 1 ? 1 : m;
+    switch (mode) {
+      case 'linearRGB':
+        out[0] = gammaFast(r); out[1] = gammaFast(g); out[2] = gammaFast(b);
+        out[3] = gammaFast(mc);
+        return out;
+      case 'reinhard': {
+        const L = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const k = 1 / (1 + L);
+        out[0] = gammaFast(r * k); out[1] = gammaFast(g * k); out[2] = gammaFast(b * k);
+        out[3] = gammaFast(mc);
+        return out;
+      }
+      case 'colorizedIntensity': {
+        const c = intensityRamp(m);
+        out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; out[3] = 1;
+        return out;
+      }
+      case 'linear':
+      default: {
+        const k = m > 1 ? 1 / m : 1;
+        out[0] = gammaFast(r * k); out[1] = gammaFast(g * k); out[2] = gammaFast(b * k);
+        out[3] = gammaFast(mc);
+        return out;
+      }
+    }
+  }
+
+  function toneMapColor(mode, r, g, b) {
+    const m = Math.max(r, g, b);
+    if (!(m > 0)) return [0, 0, 0, 0];
+    const g22 = (v) => Math.pow(Math.max(0, v), 1 / 2.2);
+    switch (mode) {
+      case 'linearRGB':
+        return [g22(r), g22(g), g22(b), g22(Math.min(m, 1))];
+      case 'reinhard': {
+        const L = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const k = 1 / (1 + L);
+        return [g22(r * k), g22(g * k), g22(b * k), g22(Math.min(m, 1))];
+      }
+      case 'colorizedIntensity': {
+        const c = intensityRamp(m);
+        return [c[0], c[1], c[2], c[3]];
+      }
+      case 'linear':
+      default: {
+        const k = m > 1 ? 1 / m : 1;
+        return [g22(r * k), g22(g * k), g22(b * k), g22(Math.min(m, 1))];
+      }
+    }
+  }
+
+  /* 一条光线在光层里要累加的颜色（线性空间，未截断）。
+     brightnessRel 是相对「单条满亮光线」的比例。
+     对应原版 preprocessColor：色相分量先 gamma 到线性，再把最大分量提到强度值，
+     于是亮度是线性叠加的，而色相在低亮度下也不会偏。 */
+  function rayLinearColor(base, brightnessRel) {
+    const rel = brightnessRel;
+    if (!(rel > 0) || !base) return null;
+    const m = Math.max(base[0] * rel, base[1] * rel, base[2] * rel);
+    if (!(m > 0)) return null;
+    const rr = Math.pow(base[0] * rel, 2.2);
+    const gg = Math.pow(base[1] * rel, 2.2);
+    const bb = Math.pow(base[2] * rel, 2.2);
+    const maxLin = Math.max(rr, gg, bb);
+    const ratio = maxLin > 0 ? m / maxLin : 0;
+    return [rr * ratio, gg * ratio, bb * ratio];
+  }
+
+  /* ===================== 导出 ===================== */
+  const Optics = {
+    TYPES, trace, wavelengthToColor,
+    compileExpr, resolveExpressions, pathGet, pathSet, EXPR_FUNCS, EXPR_CONSTS,
+    syncDerivedGeometry, sphericalLensVerts, lensRadiiFromFocal, lensSagitta, curveApexOf,
+    vec: { sub, add, mul, dot, cross, len, dist, norm, perp, mid, rotate },
+    intersectSegment, intersectLine, intersectPolyline, intersectPolygon, intersectArc, pointInPolygon,
+    buildCurvePts, buildLensVerts, quadBezier,
+    threePointCircle, arcRange3, buildPathSegments, getPathSegments, intersectPath,
+    pathPolyline, pointInPath, arcSamplePoints,
+    fnCurvePoints, fnCurveVerts, paramCurvePoints, paramCurveVerts,
+    parabolaFrame, parabolaPoint, parabolaPoints, intersectParabola,
+    arcFrame, arcPoint, arcPoints, intersectArcMirror,
+    idealLensInteract, mirrorInteract, refractInteract, gratingInteract, beamSplitterInteract,
+    raySegments, terminalRays, computeImagePoints, computeObserved, classifyImage, lineIntersectionX, nearCircleHit,
+    toneMapColor, toneMapInto, gammaFast, intensityRamp, rayLinearColor,
+    // 3D 扩展层
+    frame3, P3, L3, D3, center2d, revAxis2d, axisCoords, intersect3, intersect3Rev, intersect3Prism,
+    isPrism, sweepHalf, local2d, prismInteract3, proxy3, emit3, cross3,
+    REV_TYPES, REV_REFRACT, revInteract3, pathPolyline,
+    louverInteract, louverTau, louverHalfAngle, louverBounceCount, LOUVER_RHO,
+    louver1Interact, louver1Frame,
+    /* 3D 下 interact 的 `this` 是临时代理壳，hit.obj 因此不等于场景里的元件。
+       凡是要按元件反查命中记录的地方，先过一遍这个函数。 */
+    unwrap3: (o) => (o && o.__src) || o,
+    // 偏振层
+    polBasis, polRot, polDirRot, polInfo, polApply, polAngleOf, muDiag, muRetard,
+    incidentS, sourceStokes, spOfS, plateAxis, axisOnWave,
+    polColorOf, hslToRgb,
+    trace3: (scene) => trace(Object.assign({}, scene, { dim3: true })),
+  };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = Optics;
+  } else {
+    global.Optics = Optics;
+  }
+})(typeof window !== 'undefined' ? window : this);

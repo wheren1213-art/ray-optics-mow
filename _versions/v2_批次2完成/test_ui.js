@@ -1,0 +1,947 @@
+/* 交互桩：在 Node 里真实执行 app.js，模拟鼠标/键盘验证 撤销·框选·多选移动·复制 */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+/* ---------------- 极简 DOM ---------------- */
+function noop() { }
+
+function MockEl(tag) {
+  this.tag = (tag || 'div').toLowerCase();
+  this.children = [];
+  this.style = {};
+  this.dataset = {};
+  this.classList = {
+    _s: new Set(),
+    add: (c) => this.classList._s.add(c),
+    remove: (c) => this.classList._s.delete(c),
+    toggle: (c, on) => { if (on) this.classList._s.add(c); else this.classList._s.delete(c); },
+    contains: (c) => this.classList._s.has(c),
+  };
+  this._text = '';
+  this._html = '';
+  this._listeners = {};
+  this.width = 800; this.height = 600;
+  this.value = ''; this.checked = false; this.disabled = false;
+  this.type = ''; this.step = ''; this.min = ''; this.max = ''; this.title = '';
+}
+MockEl.prototype.appendChild = function (c) { this.children.push(c); return c; };
+Object.defineProperty(MockEl.prototype, 'innerHTML', {
+  get() { return this._html; },
+  set(v) { this._html = v; this.children = []; this._text = String(v).replace(/<[^>]*>/g, ''); },
+});
+Object.defineProperty(MockEl.prototype, 'textContent', {
+  get() { return this._text; },
+  set(v) { this._text = String(v); this._html = ''; this.children = []; },
+});
+MockEl.prototype.addEventListener = function (t, fn) { (this._listeners[t] = this._listeners[t] || []).push(fn); };
+MockEl.prototype.removeEventListener = noop;
+MockEl.prototype.getBoundingClientRect = function () {
+  if (this._rect) return this._rect;
+  return { left: 0, top: 0, width: this.width || 800, height: this.height || 600 };
+};
+
+const ctx2d = new Proxy({}, {
+  get(t, k) {
+    if (k in t) return t[k];
+    return noop;
+  },
+  set(t, k, v) { t[k] = v; return true; },
+});
+
+const parent = new MockEl('div');
+parent._rect = { left: 0, top: 0, width: 800, height: 600 };
+parent.clientWidth = 800; parent.clientHeight = 600;
+
+const canvas = new MockEl('canvas');
+canvas.parentElement = parent;
+canvas.getContext = () => ctx2d;
+canvas._rect = { left: 0, top: 0, width: 800, height: 600 };
+
+const byId = {};
+for (const id of ['hint', 'stat', 'props', 'tools', 'rayDensity', 'rdv', 'simColors', 'defWave', 'dwv',
+  'cutoff', 'cov', 'showGrid', 'clearBtn', 'undoBtn', 'redoBtn', 'copyBtn', 'resetView',
+  'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn',
+  'viewMode', 'obsBox', 'obsX', 'obsY', 'obsR']) {
+  byId[id] = new MockEl('div');
+}
+byId['canvas'] = canvas;
+byId['rayDensity'].value = '0.2';
+byId['defWave'].value = '550';
+byId['cutoff'].value = '-6';   // 对数刻度：10^-6
+
+const docListeners = {};
+const document = {
+  getElementById: (id) => byId[id] || null,
+  createElement: (t) => new MockEl(t),
+  querySelectorAll: () => [],
+  addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
+  body: new MockEl('body'),
+};
+
+const winListeners = {};
+const windowObj = {
+  devicePixelRatio: 1,
+  innerWidth: 1400, innerHeight: 800,
+  addEventListener: (t, fn) => { (winListeners[t] = winListeners[t] || []).push(fn); },
+  removeEventListener: noop,
+  requestAnimationFrame: (f) => setTimeout(f, 0),
+};
+
+const sandbox = {
+  document, window: windowObj, console,
+  requestAnimationFrame: windowObj.requestAnimationFrame,
+  setTimeout, clearTimeout, Math, JSON, Date, Number, parseFloat, parseInt, isFinite, isNaN,
+  alert: (m) => console.log('[alert]', m),
+};
+sandbox.global = sandbox;
+vm.createContext(sandbox);
+
+/* ---------------- 载入引擎与界面 ---------------- */
+const Optics = require('./optics.js');
+sandbox.window.Optics = Optics;
+vm.runInContext(fs.readFileSync(path.join(__dirname, 'optics.js'), 'utf8'), sandbox, { filename: 'optics.js' });
+sandbox.window.Optics = sandbox.Optics || sandbox.window.Optics;
+vm.runInContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), sandbox, { filename: 'app.js' });
+
+const app = sandbox.window.__rayApp;
+if (!app) { console.error('FAIL: __rayApp 未创建'); process.exit(1); }
+const st = app.state;
+
+/* ---------------- 事件派发 ---------------- */
+function fire(el, type, ev) {
+  const ls = (el === canvas ? canvas._listeners : (el === windowObj ? winListeners : (el._listeners || {}))[type]) || [];
+  for (const fn of ls) fn(Object.assign({ preventDefault: noop, target: el, button: 0, shiftKey: false, ctrlKey: false }, ev));
+}
+function fireWindow(type, ev) {
+  (winListeners[type] || []).forEach(fn => fn(Object.assign({ preventDefault: noop, target: windowObj, button: 0, shiftKey: false, ctrlKey: false }, ev)));
+}
+function fireCanvas(type, ev) {
+  (canvas._listeners[type] || []).forEach(fn => fn(Object.assign({ preventDefault: noop, target: canvas, button: 0, shiftKey: false, ctrlKey: false }, ev)));
+}
+
+function at(world) { const s = app.w2s(world); return { clientX: s.x, clientY: s.y }; }
+function drag(fromWorld, toWorld, opts = {}) {
+  fireCanvas('mousedown', Object.assign(at(fromWorld), opts));
+  fireWindow('mousemove', Object.assign(at(toWorld), opts));
+  fireWindow('mouseup', Object.assign(at(toWorld), opts));
+}
+
+let pass = 0, fail = 0;
+function check(name, ok, info) {
+  if (ok) { pass++; console.log('  PASS', name); }
+  else { fail++; console.log('  FAIL', name, info === undefined ? '' : '→ ' + info); }
+}
+
+console.log('===== 交互验证 =====');
+
+function OptsCreate(t, p) { return Optics.TYPES[t].create(p); }
+function resetScene(list) {
+  st.objects = list;
+  app.history.stack = []; app.history.idx = -1; app.history.key = null;
+  app.pushHistory();
+  app.setSelection([]); app.render();
+}
+
+/* 0. 基线 */
+const n0 = st.objects.length;
+check('启动成功，演示场景有元件', n0 === 4, 'n=' + n0);
+check('撤销按钮初始禁用', byId['undoBtn'].disabled === true, 'disabled=' + byId['undoBtn'].disabled);
+
+/* 1. 添加元件 → 撤销 → 重做 */
+app.addObject('pointSource', { x: -200, y: 120 });
+const n1 = st.objects.length;
+check('添加元件', n1 === n0 + 1, 'n=' + n1);
+check('添加后可撤销', byId['undoBtn'].disabled === false);
+app.undo();
+check('撤销后回到原数量', st.objects.length === n0, 'n=' + st.objects.length);
+app.redo();
+check('重做后恢复添加', st.objects.length === n1, 'n=' + st.objects.length);
+
+/* 2. 框选 */
+resetScene([
+  OptsCreate('mirror', { p1: { x: -300, y: -60 }, p2: { x: -300, y: 60 } }),
+  OptsCreate('mirror', { p1: { x: -200, y: -60 }, p2: { x: -200, y: 60 } }),
+  OptsCreate('mirror', { p1: { x: 300, y: -60 }, p2: { x: 300, y: 60 } }),
+]);
+
+drag({ x: -350, y: -100 }, { x: -150, y: 100 });
+check('框选选中左侧 2 个元件', st.selection.length === 2, 'n=' + st.selection.length);
+check('框选后多选面板生效', st.selected === null && st.selection.length === 2);
+
+/* 3. 整体移动 */
+const before = st.selection.map(o => ({ x: o.p1.x, y: o.p1.y }));
+drag({ x: -300, y: 0 }, { x: -280, y: 20 });
+const after = st.selection.map(o => ({ x: o.p1.x, y: o.p1.y }));
+check('拖动其中一个可整体移动（都 +20,+20）',
+  after.every((p, i) => Math.abs(p.x - before[i].x - 20) < 1e-6 && Math.abs(p.y - before[i].y - 20) < 1e-6),
+  JSON.stringify(after));
+check('未选中的元件不动', Math.abs(st.objects[2].p1.x - 300) < 1e-9, 'x=' + st.objects[2].p1.x);
+
+/* 4. 撤销移动 */
+app.undo();
+const undone = st.objects.map(o => o.p1.x).sort((a, b) => a - b);
+check('撤销后坐标复原', Math.abs(undone[0] + 300) < 1e-6 && Math.abs(undone[1] + 200) < 1e-6, undone.join(','));
+
+/* 5. 复制：复制出的自动选中，且能一起移动 */
+app.setSelection([st.objects[0], st.objects[1]]);
+const nBefore = st.objects.length;
+const baseX = st.selection.map(o => o.p1.x);
+app.duplicateSelection();
+check('复制后元件数翻倍', st.objects.length === nBefore + 2, 'n=' + st.objects.length);
+check('复制出的自动被选中', st.selection.length === 2, 'sel=' + st.selection.length);
+const copyX = st.selection.map(o => o.p1.x);
+check('副本在原件基础上偏移 24', copyX.every((x, i) => Math.abs(x - baseX[i] - 24) < 1e-6), copyX.join(','));
+const cBefore = st.selection.map(o => o.p1.x);
+drag({ x: st.selection[0].p1.x, y: 0 }, { x: st.selection[0].p1.x + 10, y: 0 });
+check('副本可一起移动', st.selection.every((o, i) => Math.abs(o.p1.x - cBefore[i] - 10) < 1e-6),
+  st.selection.map(o => o.p1.x).join(','));
+
+/* 6. 删除 + 撤销删除 */
+const nDel = st.objects.length;
+app.deleteSelection();
+check('删除选中', st.objects.length === nDel - 2, 'n=' + st.objects.length);
+app.undo();
+check('撤销删除恢复', st.objects.length === nDel, 'n=' + st.objects.length);
+
+/* 7. 快捷键 */
+fireWindow('keydown', { key: 'a', ctrlKey: true });
+check('Ctrl+A 全选', st.selection.length === st.objects.length, 'sel=' + st.selection.length);
+fireWindow('keydown', { key: 'd', ctrlKey: true });
+check('Ctrl+D 复制全选', st.objects.length === nDel * 2, 'n=' + st.objects.length);
+fireWindow('keydown', { key: 'z', ctrlKey: true });
+check('Ctrl+Z 撤销复制', st.objects.length === nDel, 'n=' + st.objects.length);
+
+/* 8. Shift 点击加减选 */
+resetScene([OptsCreate('mirror', { p1: { x: -300, y: -60 }, p2: { x: -300, y: 60 } }),
+  OptsCreate('mirror', { p1: { x: 300, y: -60 }, p2: { x: 300, y: 60 } })]);
+fireCanvas('mousedown', at({ x: -300, y: 0 })); fireWindow('mouseup', {});
+check('点击选中 1 个', st.selection.length === 1, 'sel=' + st.selection.length);
+fireCanvas('mousedown', Object.assign(at({ x: 300, y: 0 }), { shiftKey: true })); fireWindow('mouseup', {});
+check('Shift+点击 加选', st.selection.length === 2, 'sel=' + st.selection.length);
+
+/* 9. 平移不再影响选区（中键） */
+const camX = st.cam.x;
+fireCanvas('mousedown', Object.assign(at({ x: 0, y: 200 }), { button: 1 }));
+fireWindow('mousemove', at({ x: 40, y: 200 }));
+fireWindow('mouseup', {});
+check('中键拖动平移视图', Math.abs(st.cam.x - (camX - 40)) < 1e-6, 'camX=' + st.cam.x);
+check('平移不改变选区', st.selection.length === 2, 'sel=' + st.selection.length);
+
+/* 9b. 曲线类三段式放置：先两端点、再曲率 */
+resetScene([]);
+st.tool = 'parabolicMirror';
+fireCanvas('mousedown', at({ x: -100, y: -100 }));
+check('第一击进入放置', !!st.pending && st.pending.stage === 1);
+fireCanvas('mousemove', at({ x: -100, y: 100 }));
+fireCanvas('mousedown', at({ x: -100, y: 100 }));
+const pend = st.pending;
+check('第二击定下两端点', !!pend && pend.stage === 2
+  && Math.abs(pend.obj.p2.y - 100) < 1e-6 && Math.abs(pend.obj.p1.y + 100) < 1e-6,
+  pend ? ('p1=' + JSON.stringify(pend.obj.p1) + ' p2=' + JSON.stringify(pend.obj.p2)) : 'no pending');
+fireCanvas('mousemove', at({ x: -40, y: 0 }));
+check('拖动鼠标设定曲率', Math.abs(st.pending.obj.bulge + 60) < 1.5, 'bulge=' + (st.pending && st.pending.obj.bulge));
+fireCanvas('mousedown', at({ x: -40, y: 0 }));
+check('第三击提交元件', st.objects.length === 1 && st.pending === null,
+  'n=' + st.objects.length + ' pending=' + st.pending);
+const placedPm = st.objects[0];
+const frPlaced = Optics.parabolaFrame(placedPm);
+const pts64 = Optics.parabolaPoints(placedPm, 64);
+const dA = Math.min(Optics.vec.dist(pts64[0], placedPm.p1), Optics.vec.dist(pts64[0], placedPm.p2));
+const dB = Math.min(Optics.vec.dist(pts64[pts64.length - 1], placedPm.p1), Optics.vec.dist(pts64[pts64.length - 1], placedPm.p2));
+check('端点即口径（采样首末点落在 p1/p2 上）', dA < 1e-6 && dB < 1e-6, 'dA=' + dA + ' dB=' + dB);
+check('拱高推出焦距 f=L²/(16h)', Math.abs(frPlaced.f - 200 * 200 / (16 * 60)) < 1e-6, 'f=' + frPlaced.f);
+st.tool = 'select';
+
+/* 9c. 圆弧镜：与抛物面镜完全同一套「两端点 + 曲率」操作 */
+resetScene([]);
+st.tool = 'arcMirror';
+fireCanvas('mousedown', at({ x: -100, y: -80 }));
+check('圆弧镜第一击进入放置', !!st.pending && st.pending.stage === 1);
+fireCanvas('mousemove', at({ x: -100, y: 80 }));
+fireCanvas('mousedown', at({ x: -100, y: 80 }));
+check('圆弧镜第二击定下两端点', !!st.pending && st.pending.stage === 2
+  && Math.abs(st.pending.obj.p1.y + 80) < 1e-6 && Math.abs(st.pending.obj.p2.y - 80) < 1e-6,
+  st.pending ? JSON.stringify(st.pending.obj.p1) + ' / ' + JSON.stringify(st.pending.obj.p2) : 'no pending');
+fireCanvas('mousemove', at({ x: -160, y: 0 }));     // 弦中点 (-100,0) 左侧 60 → 拱高 60
+check('圆弧镜拖动鼠标设定曲率', Math.abs(st.pending.obj.bulge - 60) < 1.5, 'bulge=' + (st.pending && st.pending.obj.bulge));
+fireCanvas('mousedown', at({ x: -160, y: 0 }));
+st.tool = 'select';
+const placedArc = st.objects[0];
+check('圆弧镜第三击提交元件', st.objects.length === 1 && placedArc && placedArc.type === 'arcMirror',
+  'n=' + st.objects.length + ' type=' + (placedArc && placedArc.type));
+
+const afr = Optics.arcFrame(placedArc);
+check('圆弧镜两端点与弧顶在同一圆上',
+  Math.abs(Optics.vec.dist(afr.C, afr.A) - Optics.vec.dist(afr.C, afr.P)) < 1e-6
+  && Math.abs(Optics.vec.dist(afr.C, afr.B) - Optics.vec.dist(afr.C, afr.P)) < 1e-6,
+  'CA=' + Optics.vec.dist(afr.C, afr.A).toFixed(6));
+check('圆弧半径 R = L²/(8|h|)+|h|/2', Math.abs(afr.R - (160 * 160 / (8 * 60) + 30)) < 1e-6, 'R=' + afr.R);
+check('端点即口径（采样首末点落在 p1/p2 上）',
+  Optics.vec.dist(Optics.arcPoints(placedArc, 64)[0], placedArc.p1) < 1e-6
+  && Optics.vec.dist(Optics.arcPoints(placedArc, 64)[64], placedArc.p2) < 1e-6);
+
+const arcHit = placedArc.intersect({ x: 300, y: 0 }, { x: -1, y: 0 });
+check('射线命中弧顶（作用位置＝显示位置）',
+  !!arcHit && Optics.vec.dist(arcHit.point, { x: -160, y: 0 }) < 0.5,
+  arcHit ? `${arcHit.point.x.toFixed(3)},${arcHit.point.y.toFixed(3)}` : 'null');
+check('超出两端点不参与作用', placedArc.intersect({ x: 300, y: 100 }, { x: -1, y: 0 }) === null);
+
+// 傍轴平行光应会聚到 R/2（球面镜近轴焦点，位于凹面一侧）
+const toC = Optics.vec.norm(Optics.vec.sub(afr.C, afr.P));
+const Fpara = Optics.vec.add(afr.P, Optics.vec.mul(toC, afr.R / 2));
+let focusDev = 0;
+for (const yy of [-6, 0, 6]) {
+  const hh = placedArc.intersect({ x: 400, y: yy }, { x: -1, y: 0 });
+  if (!hh) { focusDev = 1e9; break; }
+  const nd = placedArc.interact({ origin: { x: 400, y: yy }, dir: { x: -1, y: 0 }, points: [], wavelength: 550, brightness: 1, depth: 0 }, hh)[0].dir;
+  const w = Optics.vec.sub(Fpara, hh.point);
+  focusDev = Math.max(focusDev, Math.abs(w.x * nd.y - w.y * nd.x));
+}
+check('傍轴平行光会聚到 R/2（球面镜焦点）', focusDev < 0.5, 'dev=' + focusDev.toFixed(4));
+
+// 曲率空心圆：位置＝弧顶，拖动即改拱高
+app.setSelection([placedArc]); app.render();
+const arcHs = app.getHandles(placedArc).filter(h => h.k === 'bulge');
+check('圆弧镜出现曲率空心圆手柄', arcHs.length === 1, 'n=' + arcHs.length);
+check('手柄位于弧顶', !!arcHs[0] && Optics.vec.dist(arcHs[0].p, { x: -160, y: 0 }) < 1e-6,
+  arcHs[0] ? `${arcHs[0].p.x},${arcHs[0].p.y}` : 'null');
+drag({ x: -160, y: 0 }, { x: -120, y: 0 });
+check('拖动空心圆改变圆弧曲率', Math.abs(placedArc.bulge - 20) < 1e-6, 'bulge=' + placedArc.bulge);
+app.undo();
+check('圆弧曲率拖动可撤销', Math.abs(st.objects[0].bulge - 60) < 1e-6, 'bulge=' + st.objects[0].bulge);
+
+// 属性面板：曲率可编辑
+app.setSelection([st.objects[0]]); app.render();
+const arcLabels = [];
+(function walk(el) { if (!el) return; if (el.tag === 'label') arcLabels.push(el._text); (el.children || []).forEach(walk); })(byId['props']);
+check('圆弧镜属性面板可改第三点（弧顶）',
+  ['弧顶 x', '弧顶 y'].every(k => arcLabels.indexOf(k) >= 0), arcLabels.join('|'));
+check('圆弧镜属性面板可改两端点坐标',
+  ['p1.x', 'p1.y', 'p2.x', 'p2.y'].every(k => arcLabels.indexOf(k) >= 0), arcLabels.join('|'));
+
+// 改弧顶 x 应当移动弧顶（第三点是唯一真相）
+{
+  const apexIn = (function () {
+    for (const row of (byId['props'].children || [])) {
+      const k = row.children || [];
+      if (k.length >= 2 && k[0].tag === 'label' && k[0].textContent === '弧顶 x') return k[1];
+    }
+    return null;
+  })();
+  check('弧顶 x 输入框存在', !!apexIn);
+  apexIn.value = '-140'; apexIn.oninput();
+  check('改弧顶坐标写回 p3', Math.abs(st.objects[0].p3.x + 140) < 1e-6, 'p3.x=' + st.objects[0].p3.x);
+  check('改弧顶后拱高随之更新',
+    Math.abs(Optics.arcFrame(st.objects[0]).h - 40) < 1e-6,
+    'h=' + Optics.arcFrame(st.objects[0]).h);
+  app.undo();
+}
+
+/* 9d. 拖主体平移 / 深拱圆弧 */
+const arcObj2 = st.objects[0];
+const onArc = Optics.arcPoints(arcObj2, 64)[16];
+const bx = arcObj2.p1.x, by = arcObj2.p1.y;
+drag(onArc, { x: onArc.x + 20, y: onArc.y + 10 });
+check('拖动圆弧镜主体可整体移动',
+  Math.abs(arcObj2.p1.x - bx - 20) < 1e-6 && Math.abs(arcObj2.p1.y - by - 10) < 1e-6
+  && Math.abs(arcObj2.p2.x - bx - 20) < 1e-6,
+  `p1=${arcObj2.p1.x},${arcObj2.p1.y}`);
+
+
+/* 深拱圆弧（|拱高| > 半弦长，弧超过 180°）仍与绘制一致 */
+const deepArc = OptsCreate('arcMirror', { p1: { x: -100, y: -60 }, p2: { x: -100, y: 60 }, bulge: 90 });
+const dfr = Optics.arcFrame(deepArc);
+check('深拱圆弧半径 R = L²/(8|h|)+|h|/2', Math.abs(dfr.R - (120 * 120 / (8 * 90) + 45)) < 1e-6, 'R=' + dfr.R);
+const deepHit = deepArc.intersect({ x: 300, y: 0 }, { x: -1, y: 0 });
+check('深拱圆弧命中点＝画出的弧顶',
+  !!deepHit && Optics.vec.dist(deepHit.point, Optics.arcPoints(deepArc, 64)[32]) < 0.5,
+  deepHit ? `${deepHit.point.x.toFixed(3)},${deepHit.point.y.toFixed(3)}` : 'null');
+
+
+/* 10. 抛物面镜：两端点定口径、拱高定曲率；命中范围与绘制一致 + 反射聚焦 */
+resetScene([OptsCreate('parabolicMirror', { p1: { x: -100, y: -60 }, p2: { x: -100, y: 60 }, bulge: 60 })]);
+app.setSelection([st.objects[0]]); app.render();
+const pm = st.objects[0];
+const inHit = pm.intersect({ x: 300, y: 50 }, { x: -1, y: 0 });
+const outHit = pm.intersect({ x: 300, y: 90 }, { x: -1, y: 0 });
+check('两端点以内命中', !!inHit);
+check('两端点以外不命中（与绘制范围一致）', outHit === null);
+
+const fr = Optics.parabolaFrame(pm);
+const Fp = Optics.vec.add(fr.V, Optics.vec.mul(fr.axis, fr.f));
+let maxDev = 0, backwards = 0;
+for (const yy of [-55, -30, 0, 30, 55]) {
+  const h = pm.intersect({ x: 400, y: yy }, { x: -1, y: 0 });
+  if (!h) { maxDev = 1e9; break; }
+  const nd = pm.interact({ origin: { x: 400, y: yy }, dir: { x: -1, y: 0 }, points: [], wavelength: 550, brightness: 1, depth: 0 }, h)[0].dir;
+  const w = Optics.vec.sub(Fp, h.point);
+  maxDev = Math.max(maxDev, Math.abs(w.x * nd.y - w.y * nd.x));
+  // 反射光必须离开镜面（与朝向入射侧的法线同向）；若为负说明方向被取反、表现为穿透
+  if (Optics.vec.dot(nd, h.normal) <= 0) backwards++;
+}
+check('平行光精确会聚到焦点', maxDev < 1e-6, 'dev=' + maxDev.toFixed(8));
+check('反射光不再穿过镜面（真正反射）', backwards === 0, '穿透=' + backwards);
+check('拱高改变 → 焦距随之改变',
+  Math.abs(Optics.parabolaFrame(OptsCreate('parabolicMirror', { p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, bulge: 20 })).f - 125) < 1e-6);
+
+/* 10a. 曲率控制点（空心圆）可直接拖动改变曲率 */
+const pmH = OptsCreate('parabolicMirror', { p1: { x: -100, y: -60 }, p2: { x: -100, y: 60 }, bulge: 60 });
+resetScene([pmH]);
+app.setSelection([pmH]); app.render();
+const bulgeHs = app.getHandles(pmH).filter(h => h.k === 'bulge');
+check('抛物面镜出现曲率控制点手柄', bulgeHs.length === 1, 'n=' + bulgeHs.length);
+const frH = Optics.parabolaFrame(pmH);
+const Fh = Optics.vec.add(frH.V, Optics.vec.mul(frH.axis, frH.f));
+check('控制点位置＝焦点', Optics.vec.dist(bulgeHs[0].p, Fh) < 1e-9,
+  Optics.vec.dist(bulgeHs[0].p, Fh).toFixed(9));
+const bulge0 = pmH.bulge, f0 = Optics.parabolaFrame(pmH).f;
+// 沿光轴把焦点往外拖 → 镜面变平（拱高变小）、焦距变大，且焦点应跟手
+const target = { x: Fh.x + 120, y: Fh.y };
+drag(Fh, target);
+const f1 = Optics.parabolaFrame(pmH).f;
+check('拖动曲率点改变拱高', Math.abs(pmH.bulge - bulge0) > 1e-3,
+  `${bulge0.toFixed(2)} → ${pmH.bulge.toFixed(2)}`);
+check('拖平镜面 → 焦距变大', f1 > f0, `${f0.toFixed(2)} → ${f1.toFixed(2)}`);
+check('拖动中焦点跟手（误差 < 0.5px）', Optics.vec.dist(app.bulgeHandlePos(pmH), target) < 0.5,
+  Optics.vec.dist(app.bulgeHandlePos(pmH), target).toFixed(4));
+app.undo();
+check('曲率拖动可撤销', Math.abs(st.objects[0].bulge - bulge0) < 1e-6,
+  'bulge=' + st.objects[0].bulge);
+
+// 曲线类：拱顶手柄，拖动量＝到弦的有符号垂距
+const cmH = OptsCreate('curveMirror', { p1: { x: -100, y: -80 }, p2: { x: 100, y: -80 }, bulge: 40 });
+resetScene([cmH]);
+app.setSelection([cmH]); app.render();
+const cHandle = app.bulgeHandlePos(cmH);
+check('曲线镜出现拱顶控制点', !!cHandle && Optics.vec.dist(cHandle, { x: 0, y: -40 }) < 1e-9,
+  cHandle ? `${cHandle.x},${cHandle.y}` : 'null');
+drag(cHandle, { x: -40, y: -120 });
+check('曲线镜拖动控制点改变拱高', Math.abs(cmH.bulge - (-40)) < 1e-6, 'bulge=' + cmH.bulge);
+
+/* 10b. 角度光源：中心朝向 + 总张角 */
+const asrc = OptsCreate('angleSource', { x: 0, y: 0, rot: 90, spread: 60 });
+const seeds = asrc.emit({ rayDensity: 0.02, defaultWavelength: 550, simulateColors: false });
+const angOf = (d) => Math.atan2(d.x, d.y) * 180 / Math.PI;
+check('角度光源按总张角展开', Math.abs(angOf(seeds[seeds.length - 1].dir) - angOf(seeds[0].dir) - 60) < 1e-6);
+check('角度光源按中心朝向居中', Math.abs((angOf(seeds[0].dir) + angOf(seeds[seeds.length - 1].dir)) / 2 - 90) < 1e-6);
+
+/* 11. 29 种元件渲染回归（选中 / 悬停 / 放置 / 多选） */
+let rerr = 0;
+const all = Object.keys(Optics.TYPES);
+for (const k of all) {
+  try {
+    const o = Optics.TYPES[k].create();
+    resetScene([o]);
+    app.setSelection([o]); app.render();
+    st.hover = o; app.render();
+    st.hover = null; st.selection = []; st.selected = null; app.render();
+    st.pending = { obj: o, type: k }; app.render(); st.pending = null;
+    app.setSelection([o, o]); app.render();       // 多选面板分支
+  } catch (e) { rerr++; console.log('   渲染异常 @', k, '→', e.message); }
+}
+check(`全部 ${all.length} 种元件渲染无异常`, rerr === 0, 'err=' + rerr);
+
+/* 13. 偏振：光源属性面板下拉 + 探测器读数 */
+function walkAll(el, out = []) {
+  for (const c of (el.children || [])) { out.push(c); walkAll(c, out); }
+  return out;
+}
+{
+  const psrc = OptsCreate('pointSource', { x: -200, y: 0, brightness: 1 });
+  resetScene([psrc]);
+  app.setSelection([psrc]); app.render();
+  const selPol = walkAll(byId['props']).find(e => e.tag === 'select');
+  check('点光源属性面板出现偏振下拉', !!selPol && selPol.children.length === 3,
+    selPol ? ('options=' + selPol.children.length) : '未找到 select');
+  check('偏振默认值 = unpolarized', !!selPol && selPol.value === 'unpolarized', selPol && selPol.value);
+
+  // 切换成 s 偏振：应写回对象并可撤销
+  if (selPol) { selPol.value = 's'; selPol.onchange(); }
+  check('切换偏振写回对象', psrc.polarization === 's', psrc.polarization);
+  app.undo();
+  const back = st.objects[0];
+  check('切换偏振可撤销', back && back.polarization === 'unpolarized', back && back.polarization);
+}
+
+/* 13b. 探测器面板读数 */
+{
+  const src = OptsCreate('singleRay', { p1: { x: -200, y: 0 }, p2: { x: -100, y: 0 }, brightness: 1, polarization: 's' });
+  const det = OptsCreate('detector', { p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+  resetScene([src, det]);
+  app.setSelection([det]); app.render();
+  const ro = byId['props'].children.find(e => e.id === 'detReadout');
+  check('探测器属性面板出现读数区', !!ro);
+  const txt = ro ? (ro.innerHTML || ro.textContent || '') : '';
+  check('探测器读数包含 F⊥ 与命中数', txt.indexOf('F⊥') >= 0 && txt.indexOf('命中光线') >= 0, txt.slice(0, 60));
+  check('探测器读数 s 分量 = 1（s 偏振光源）', /F⊥（s 分量）= 1\.0000/.test(txt), txt);
+}
+
+
+/* 14. 对象模型：自动命名 / 改名 / 锁定 */
+function rowInput(label) {
+  for (const row of (byId['props'].children || [])) {
+    const kids = row.children || [];
+    if (kids.length >= 2 && kids[0].tag === 'label' && kids[0].textContent === label) return kids[1];
+  }
+  return null;
+}
+{
+  st.objects = [];
+  app.addObject('pointSource', { x: -200, y: 0 });
+  const ps = st.objects[0];
+  check('新建元件自动命名', ps.name === '点光源 1', ps.name);
+  app.addObject('pointSource', { x: -120, y: 0 });
+  check('同名元件自动编号', st.objects[1].name === '点光源 2', st.objects[1].name);
+
+  app.setSelection([ps]); app.render();
+  const ni = rowInput('名称');
+  check('属性面板出现名称输入', !!ni && ni.value === '点光源 1', ni && ni.value);
+  ni.value = '光源 A'; ni.oninput();
+  check('改名写回对象', ps.name === '光源 A', ps.name);
+  app.undo();
+  check('改名可撤销', st.objects[0].name === '点光源 1', 'name=' + st.objects[0].name + ' idx=' + app.history.idx + '/' + app.history.stack.length);
+}
+
+/* 14b. 锁定：不能拖、不能改参数、不给手柄 */
+{
+  const m = OptsCreate('mirror', { p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+  resetScene([m]);
+  app.setSelection([m]); app.render();
+  const lk = rowInput('锁定');
+  check('属性面板出现锁定开关', !!lk && lk.type === 'checkbox');
+  lk.checked = true; lk.onchange();
+
+  const x0 = m.p1.x;
+  app.translateObj(m, 40, 0);
+  check('锁定后拖动无效', m.p1.x === x0, 'x=' + m.p1.x);
+  check('锁定后不显示手柄', app.getHandles(m).length === 0, 'n=' + app.getHandles(m).length);
+  const gx = rowInput('p1.x');
+  check('锁定后几何输入框禁用', !!gx && gx.disabled === true);
+  check('锁定状态可撤销', (function () { app.undo(); return st.objects[0].locked !== true; })());
+}
+
+/* 14c. 公式输入 */
+{
+  const lens = OptsCreate('idealLens', { p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 });
+  resetScene([lens]);
+  app.setSelection([lens]); app.render();
+  const fi = rowInput('焦距 f');
+  check('光学参数出现焦距输入', !!fi);
+  fi.value = '50*2'; fi.oninput();
+  check('公式写入后数值生效（100）', lens.focalLength === 100, 'f=' + lens.focalLength);
+  check('公式被记录到 _expr', lens._expr && lens._expr.focalLength === '50*2', JSON.stringify(lens._expr));
+  check('公式输入框标记为公式态', fi.classList.contains('is-expr'));
+
+  fi.value = '100+2'; fi.oninput();
+  check('改公式立即重算（102）', lens.focalLength === 102, 'f=' + lens.focalLength);
+
+  fi.value = '100*'; fi.oninput();
+  check('非法公式记录 error', !!lens.error, lens.error);
+  check('非法公式输入框标红', fi.classList.contains('bad'));
+  const eb = (byId['props'].children || []).filter(e => e.className === 'errbox' && e.style.display === 'block')[0];
+  check('非法公式给出内联提示', !!eb && /表达式意外结束/.test(eb.textContent), eb && eb.textContent);
+  check('非法公式不破坏原值', lens.focalLength === 102, 'f=' + lens.focalLength);
+
+  fi.value = '200'; fi.oninput();
+  check('填回纯数字清除 error', !lens.error && lens.focalLength === 200, 'f=' + lens.focalLength);
+  check('纯数字会清掉公式记录', !lens._expr || !lens._expr.focalLength, JSON.stringify(lens._expr));
+}
+
+/* 14d. 复制品保留公式但换名、不带锁定 */
+{
+  const lens = OptsCreate('idealLens', { p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 });
+  lens.name = '主透镜'; lens.locked = true; lens._expr = { focalLength: 'F' };
+  resetScene([lens]);
+  const copies = app.cloneObjects([lens], 30, 0);
+  check('复制品保留公式', copies[0]._expr && copies[0]._expr.focalLength === 'F', JSON.stringify(copies[0]._expr));
+  check('复制品不带锁定', copies[0].locked !== true);
+  check('复制品重新命名', copies[0].name !== '主透镜', copies[0].name);
+}
+
+/* 14e. 载入快照恢复名称/锁定/公式 */
+{
+  const src = OptsCreate('mirror', { p1: { x: 0, y: -50 }, p2: { x: 0, y: 50 } });
+  src.name = '反射体'; src.locked = true; src._expr = { 'p1.y': '-(H)' };
+  const back = app.rehydrate(JSON.parse(JSON.stringify(src)));
+  check('快照恢复名称/锁定/公式',
+    back.name === '反射体' && back.locked === true && back._expr['p1.y'] === '-(H)',
+    JSON.stringify({ n: back.name, l: back.locked, e: back._expr }));
+}
+
+/* ================= 批次 1：新元件与改造元件 ================= */
+function walkLabels(root) {
+  const out = [];
+  (function w(el) {
+    if (!el) return;
+    if (el.tag === 'label' && el.textContent) out.push(el.textContent);
+    (el.children || []).forEach(w);
+  })(root);
+  return out;
+}
+function panelInput(label) {
+  let found = null;
+  (function w(el) {
+    if (!el || found) return;
+    const c = el.children || [];
+    if (c.length >= 2 && c[0].tag === 'label' && c[0].textContent === label
+      && (c[1].tag === 'input' || c[1].tag === 'select')) found = c[1];
+    c.forEach(w);
+  })(byId['props']);
+  return found;
+}
+function panelButton(text) {
+  let found = null;
+  (function w(el) {
+    if (!el || found) return;
+    if (el.tag === 'button' && el.textContent === text) found = el;
+    (el.children || []).forEach(w);
+  })(byId['props']);
+  return found;
+}
+
+/* 15a. 球面透镜：真球面轮廓、可放置、可编辑、真的会聚 */
+{
+  resetScene([]);
+  st.tool = 'sphericalLens';
+  fireCanvas('mousedown', at({ x: -30, y: 0 }));
+  fireCanvas('mousemove', at({ x: 30, y: 0 }));
+  fireCanvas('mousedown', at({ x: 30, y: 0 }));
+  check('球面透镜: 两击放置成功', st.objects.length === 1 && st.pending === null,
+    'n=' + st.objects.length);
+  let lens = st.objects[0];
+  app.select(lens);
+  check('球面透镜: 生成 6 点轮廓（两条球面弧）',
+    !!lens.verts && lens.verts.length === 6 && lens.verts.filter(v => v.arc).length === 2,
+    lens.verts ? 'n=' + lens.verts.length : 'null');
+
+  const labels = walkLabels(byId['props']);
+  check('球面透镜: 面板有 R1/R2/半口径/折射率',
+    ['前表面 R1', '后表面 R2', '半口径', '折射率 n'].every(k => labels.indexOf(k) >= 0), labels.join('|'));
+
+  const halfIn = panelInput('半口径');
+  halfIn.value = '60'; halfIn.oninput();
+  check('球面透镜: 改半口径后轮廓随之变高',
+    Math.abs(Math.abs(lens.verts[0].y) - 60) < 1e-6, 'y=' + lens.verts[0].y);
+  app.undo();
+  lens = st.objects[0];                       // undo 会重建对象，旧引用作废
+
+  // 命中必须落在画出来的球面上
+  const hit = lens.intersect({ x: -300, y: 20 }, { x: 1, y: 0 });
+  check('球面透镜: 命中点在球面弧上', !!hit && Math.abs(Optics.vec.dist(hit.point, { x: 70, y: 0 }) - 100) < 1e-6,
+    hit ? 'R=' + Optics.vec.dist(hit.point, { x: 70, y: 0 }).toFixed(6) : 'null');
+
+  // 光线真的向轴收拢
+  {
+    const src = OptsCreate('singleRay', { p1: { x: -300, y: 20 }, p2: { x: -260, y: 20 } });
+    const res = Optics.trace({
+      objects: [src, lens],
+      settings: { cutoff: 1e-3, maxDepth: 20, maxRays: 4000, defaultWavelength: 550, simulateColors: false, far: 6000 },
+    });
+    const r = res.rays.filter(x => x.brightness > 0.5)[0];
+    const a = r.points[r.points.length - 2], b = r.points[r.points.length - 1];
+    check('球面透镜: 出射光向轴收拢（不是发散）', b.y < a.y, 'dy=' + (b.y - a.y).toFixed(4));
+  }
+
+  // 拖动主体：前后顶点一起平移
+  app.select(lens);
+  drag({ x: 0, y: 0 }, { x: 40, y: 10 });
+  check('球面透镜: 拖主体前后顶点一起移动',
+    Math.abs(lens.p1.x - 10) < 1e-6 && Math.abs(lens.p2.x - 70) < 1e-6 && Math.abs(lens.p1.y - 10) < 1e-6,
+    JSON.stringify([lens.p1, lens.p2]));
+
+  // 焦距定义：改 f 反推 R
+  app.select(lens);
+  const byF = panelInput('定义方式');
+  byF.value = 'F'; byF.onchange();
+  const fIn = panelInput('焦距 f');
+  fIn.value = '150'; fIn.oninput();
+  check('球面透镜: 焦距定义反推曲率半径 R=2(n-1)f',
+    Math.abs(lens.r1 - 150) < 1e-6 && Math.abs(lens.r2 + 150) < 1e-6,
+    'r1=' + lens.r1 + ' r2=' + lens.r2);
+
+  // 保存 → 载入仍能生成轮廓（JSON 不存函数，必须重建）
+  const back = app.rehydrate(JSON.parse(JSON.stringify(lens)));
+  Optics.syncDerivedGeometry([back]);
+  check('球面透镜: 保存载入后轮廓可重建', !!back.verts && back.verts.length === 6);
+}
+
+/* 15b. 方程型自定义镜/玻璃：y=f(x) 真的参与光学 */
+{
+  resetScene([]);
+  const cm = OptsCreate('customMirror', { p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, eqn: '0.5*sqrt(1-x^2)' });
+  app.select(cm);
+  const labels = walkLabels(byId['props']);
+  check('自定义镜: 面板出现方程输入 y=f(x)', labels.indexOf('方程 y = f(x)') >= 0, labels.join('|'));
+  const eqIn = panelInput('方程 y = f(x)');
+  check('自定义镜: 方程输入为等宽整行', !!eqIn && eqIn.className.indexOf('codein') >= 0, eqIn && eqIn.className);
+
+  eqIn.value = '0.5*sqrt(1-x^2'; eqIn.oninput();
+  app.render();
+  check('自定义镜: 非法方程不崩且记录错误', !!cm._curveError, String(cm._curveError));
+
+  eqIn.value = '0.5*sqrt(1-x^2)'; eqIn.oninput();
+  app.render();
+  check('自定义镜: 改回合法方程后错误清除', !cm._curveError, String(cm._curveError));
+  // 命中点必须落在采样曲线上（显示＝作用）
+  {
+    const pts = Optics.fnCurvePoints(cm);
+    const hit = cm.intersect({ x: -300, y: 0 }, { x: 1, y: 0 });
+    const dSeg = (p, a, b) => {
+      const ex = b.x - a.x, ey = b.y - a.y;
+      const L2 = ex * ex + ey * ey;
+      const t = L2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ex + (p.y - a.y) * ey) / L2));
+      return Math.hypot(p.x - (a.x + t * ex), p.y - (a.y + t * ey));
+    };
+    let best = 1e9;
+    for (let i = 0; i < pts.length - 1; i++) best = Math.min(best, dSeg(hit.point, pts[i], pts[i + 1]));
+    check('自定义镜: 命中点落在方程曲线上', !!hit && best < 1e-6, 'dev=' + best.toExponential(2));
+  }
+}
+
+/* 15c. 参数曲线镜：分段编辑 */
+{
+  resetScene([]);
+  const pm = OptsCreate('paramMirror', { origin: { x: 0, y: 0 } });
+  app.select(pm);
+  const labels = walkLabels(byId['props']);
+  check('参数镜: 面板出现 x(t)/y(t) 分段编辑',
+    labels.indexOf('x(t) =') >= 0 && labels.indexOf('y(t) =') >= 0, labels.join('|'));
+  const r0 = Math.max(...Optics.paramCurvePoints(pm).map(p => Optics.vec.dist(p, pm.origin)));
+  const xIn = panelInput('x(t) =');
+  xIn.value = '100*cos(t)'; xIn.oninput();
+  const r1 = Math.max(...Optics.paramCurvePoints(pm).map(p => Optics.vec.dist(p, pm.origin)));
+  check('参数镜: 改 x(t) 后曲线半径随之变化', Math.abs(r0 - 50) < 1e-6 && Math.abs(r1 - 100) < 1e-6,
+    'r0=' + r0.toFixed(2) + ' r1=' + r1.toFixed(2));
+
+  const add = panelButton('+ 添加分段');
+  check('参数镜: 有添加分段按钮', !!add);
+  add.onclick();
+  check('参数镜: 添加分段后 pieces=2', pm.pieces.length === 2, 'n=' + pm.pieces.length);
+  check('参数镜: 多分段可删除', !!panelButton('删除'));
+}
+
+/* 15d. 玻璃块支持圆弧边：显示＝作用 */
+{
+  resetScene([]);
+  // D 形：右侧直边，左侧是一整条向左凸的弧（verts[0] 是弧中点）
+  const gb = OptsCreate('glassBlock', {
+    verts: [{ x: -140, y: 0, arc: true }, { x: 60, y: -60 }, { x: 60, y: 60 }],
+  });
+  const segs = Optics.buildPathSegments(gb.verts);
+  check('弧边玻璃块: 生成 1 直线 + 1 圆弧', segs.filter(s => s.kind === 'line').length === 1
+    && segs.filter(s => s.kind === 'arc').length === 1, 'segs=' + segs.length);
+  const hit = gb.intersect({ x: -300, y: 0 }, { x: 1, y: 0 });
+  const arcSeg = segs.filter(s => s.kind === 'arc')[0];
+  check('弧边玻璃块: 命中在圆弧上',
+    !!hit && Math.abs(Optics.vec.dist(hit.point, arcSeg.center) - arcSeg.R) < 1e-6,
+    hit ? 'dR=' + (Optics.vec.dist(hit.point, arcSeg.center) - arcSeg.R).toExponential(2) : 'null');
+  app.render();
+  check('弧边玻璃块: 渲染不抛异常', true);
+}
+
+/* 15e. 标注类元件：标尺 / 量角器 / 文本 / 箭头 / 画笔 */
+{
+  const cases = [
+    ['ruler', ['刻度间距(px)', '显示刻度数字']],
+    ['protractor', ['刻度间隔(°)', '显示度数']],
+    ['textLabel', ['文本', '字号', '字体', '对齐', '旋转(°)']],
+    ['lineArrow', ['前端箭头', '后端箭头', '箭头大小']],
+    ['drawing', ['线宽']],
+  ];
+  for (const [type, keys] of cases) {
+    resetScene([]);
+    const o = OptsCreate(type, {});
+    resetScene([o]);
+    app.select(o);
+    const labels = walkLabels(byId['props']);
+    check(type + ': 属性面板字段齐全', keys.every(k => labels.indexOf(k) >= 0),
+      keys.filter(k => labels.indexOf(k) < 0).join(','));
+    let ok = true;
+    try { app.render(); app.select(o); app.render(); } catch (e) { ok = false; }
+    check(type + ': 渲染不抛异常', ok);
+  }
+
+  // 画笔：按下 → 拖动 → 抬起，形成一笔并提交
+  resetScene([]);
+  st.tool = 'drawing';
+  fireCanvas('mousedown', at({ x: -100, y: 0 }));
+  for (let i = 1; i <= 6; i++) fireCanvas('mousemove', at({ x: -100 + i * 10, y: i * 2 }));
+  fireWindow('mouseup', {});
+  check('画笔: 拖出一笔后提交元件', st.objects.length === 1 && st.objects[0].type === 'drawing',
+    'n=' + st.objects.length);
+  const pen = st.objects[0];
+  check('画笔: 笔迹记录了多个点', pen.strokes[0].length >= 5, 'pts=' + pen.strokes[0].length);
+  // 拖动笔迹平移
+  app.select(pen);
+  const p0 = { x: pen.strokes[0][0].x, y: pen.strokes[0][0].y };
+  drag({ x: pen.strokes[0][0].x, y: pen.strokes[0][0].y }, { x: p0.x + 30, y: p0.y + 5 });
+  check('画笔: 拖主体整笔平移',
+    Math.abs(pen.strokes[0][0].x - p0.x - 30) < 1e-6 && Math.abs(pen.strokes[0][0].y - p0.y - 5) < 1e-6,
+    JSON.stringify(pen.strokes[0][0]));
+
+  // 标尺/文本拖动覆盖
+  {
+    resetScene([]);
+    const tb = OptsCreate('textLabel', { x: 0, y: 0, text: 'A' });
+    resetScene([tb]);
+    app.select(tb);
+    drag({ x: 0, y: 0 }, { x: 25, y: -15 });
+    check('文本: 拖主体可移动', Math.abs(tb.x - 25) < 1e-6 && Math.abs(tb.y + 15) < 1e-6,
+      tb.x + ',' + tb.y);
+  }
+}
+
+/* 15f. 全部元件类型冒烟：生成 → 选中 → 渲染 */
+{
+  const bad = [];
+  for (const type of Object.keys(Optics.TYPES)) {
+    try {
+      const o = OptsCreate(type, {});
+      resetScene([o]);
+      app.select(o);
+      app.render();
+    } catch (e) { bad.push(type + ':' + e.message); }
+  }
+  check('全部 ' + Object.keys(Optics.TYPES).length + ' 种元件生成+选中+渲染无异常',
+    bad.length === 0, bad.join(' | '));
+}
+
+
+/* ================= 批次 2：视图与成像 ================= */
+/* 16a. 视图模式切换 */
+{
+  // 点光源 + 理想透镜（u=200, f=100 → 实像 v=200）
+  resetScene([
+    OptsCreate('pointSource', { x: -200, y: 0, spread: 30, rot: 90 }),
+    OptsCreate('idealLens', { p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 }),
+  ]);
+  check('视图: 默认是光线模式', st.settings.mode === 'rays', st.settings.mode);
+  check('视图: 下拉框默认选中 rays', byId['viewMode'].value === 'rays', byId['viewMode'].value);
+
+  const setMode = (m) => { byId['viewMode'].value = m; byId['viewMode'].onchange({ target: byId['viewMode'] }); };
+
+  let ok = true;
+  for (const m of ['extended', 'images', 'observer', 'rays']) {
+    try { setMode(m); } catch (e) { ok = false; }
+    if (st.settings.mode !== m) ok = false;
+  }
+  check('视图: 四种模式都能切换且渲染不抛异常', ok, st.settings.mode);
+
+  // images 模式：像点必须在 v=200
+  setMode('images');
+  const pts = app.imagePoints();
+  const real = pts.filter(p => p.type === 'realImage');
+  check('视图: images 模式算出实像点', real.length > 20
+    && real.every(p => Math.abs(p.x - 200) < 1 && Math.abs(p.y) < 1),
+    'n=' + real.length + ' x=' + (pts[0] ? pts[0].x.toFixed(2) : 'none'));
+
+  // 观察者模式：自动创建瞳孔、显示参数框
+  setMode('observer');
+  check('视图: observer 模式自动创建瞳孔',
+    !!st.settings.observer && st.settings.observer.r > 0, JSON.stringify(st.settings.observer));
+  check('视图: observer 模式显示观察者参数框', byId['obsBox'].style.display === '');
+  setMode('rays');
+  check('视图: 回到光线模式隐藏观察者参数框', byId['obsBox'].style.display === 'none');
+}
+
+/* 16b. 观察者交互：拖动瞳孔 / 改半径 / 面板输入 */
+{
+  resetScene([
+    OptsCreate('pointSource', { x: -200, y: 0, spread: 30, rot: 90 }),
+    OptsCreate('idealLens', { p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 }),
+  ]);
+  byId['viewMode'].value = 'observer';
+  byId['viewMode'].onchange({ target: byId['viewMode'] });
+  const ob = st.settings.observer;
+  ob.x = 300; ob.y = 0; ob.r = 30;
+  app.syncViewControls(); app.render();
+
+  // 拖圆心
+  drag({ x: 300, y: 0 }, { x: 320, y: 40 });
+  check('观察者: 拖蓝圆移动瞳孔', Math.abs(ob.x - 320) < 1e-6 && Math.abs(ob.y - 40) < 1e-6,
+    ob.x + ',' + ob.y);
+
+  // 拖半径手柄（圆右端红方块）
+  drag({ x: ob.x + ob.r, y: ob.y }, { x: ob.x + 70, y: ob.y });
+  check('观察者: 拖红方块改瞳孔半径', Math.abs(ob.r - 70) < 1e-6, 'r=' + ob.r);
+
+  // 面板输入
+  byId['obsX'].value = '150'; byId['obsX'].oninput();
+  byId['obsY'].value = '-25'; byId['obsY'].oninput();
+  byId['obsR'].value = '44'; byId['obsR'].oninput();
+  check('观察者: 面板可改坐标与半径',
+    ob.x === 150 && ob.y === -25 && Math.abs(ob.r - 44) < 1e-9,
+    JSON.stringify(ob));
+
+  // 半径下限
+  byId['obsR'].value = '0'; byId['obsR'].oninput();
+  check('观察者: 半径有下限（不会变成 0）', ob.r >= 4, 'r=' + ob.r);
+
+  // 观察者在光路上时能看到东西
+  ob.x = 300; ob.y = 0; ob.r = 30;
+  app.render();
+  const traced = Optics.trace({ objects: st.objects, settings: st.settings, scope: st.scope });
+  const seen = Optics.computeObserved(traced, ob, { pixelTol: 5 });
+  check('观察者: 光路经过瞳孔时能看到光', seen.seen.length > 0, 'n=' + seen.seen.length);
+}
+
+/* 16c. 视图模式与观察者随场景保存 / 载入 */
+{
+  const src = OptsCreate('mirror', { p1: { x: 0, y: -50 }, p2: { x: 0, y: 50 } });
+  resetScene([src]);
+  st.settings.mode = 'observer';
+  st.settings.observer = { x: 123, y: -45, r: 33 };
+  const json = JSON.parse(JSON.stringify({ objects: st.objects, settings: st.settings }));
+  const back = { objects: json.objects.map(d => app.rehydrate(d)), settings: json.settings };
+  check('视图: 存档保留模式与观察者',
+    back.settings.mode === 'observer' && back.settings.observer.x === 123 && back.settings.observer.r === 33,
+    JSON.stringify(back.settings.observer));
+  st.settings.mode = 'rays'; st.settings.observer = null;
+}
+
+
+/* 16d. 双密度：光线模式与成像模式各记一份，滑块跟着模式走 */
+{
+  resetScene([
+    OptsCreate('pointSource', { x: -200, y: 0, spread: 30, rot: 90 }),
+    OptsCreate('idealLens', { p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 }),
+  ]);
+  const setMode = (m) => { byId['viewMode'].value = m; byId['viewMode'].onchange({ target: byId['viewMode'] }); };
+  app.syncGlobals();          // 复位后要把滑块同步到当前模式
+
+  check('密度: 光线模式默认 0.10', Math.abs(app.activeDensity() - 0.1) < 1e-9, String(app.activeDensity()));
+  check('密度: 滑块显示当前模式的密度', Math.abs(parseFloat(byId['rayDensity'].value) - 0.1) < 1e-9,
+    byId['rayDensity'].value);
+
+  setMode('images');
+  check('密度: 成像模式默认 1.00', Math.abs(app.activeDensity() - 1) < 1e-9, String(app.activeDensity()));
+  check('密度: 切到成像模式滑块自动跟随', Math.abs(parseFloat(byId['rayDensity'].value) - 1) < 1e-9,
+    byId['rayDensity'].value);
+
+  // 滑块只改「当前模式」那一份
+  byId['rayDensity'].value = '0.5'; byId['rayDensity'].oninput({ target: byId['rayDensity'] });
+  check('密度: 改滑块只影响成像模式', Math.abs(st.settings.imageModeDensity - 0.5) < 1e-9
+    && Math.abs(st.settings.rayModeDensity - 0.1) < 1e-9,
+    JSON.stringify([st.settings.rayModeDensity, st.settings.imageModeDensity]));
+
+  setMode('rays');
+  check('密度: 回到光线模式仍是 0.10', Math.abs(app.activeDensity() - 0.1) < 1e-9, String(app.activeDensity()));
+
+  // 复原成像模式密度，后面的射线数比较基于默认值
+  setMode('images'); app.setActiveDensity(1);
+
+  // 成像模式的射线数必须明显多于光线模式（否则像点画不实）
+  setMode('images');
+  const nImage = require('./optics.js').trace({ objects: st.objects, settings: st.settings, scope: st.scope }).rays.length;
+  setMode('rays');
+  const nRay = require('./optics.js').trace({ objects: st.objects, settings: st.settings, scope: st.scope }).rays.length;
+  check('密度: 成像模式射线数远多于光线模式', nImage > nRay * 5, nRay + ' -> ' + nImage);
+
+  // 截断默认值必须低到不会把单条光线滤掉（单条亮度 ≈ 1/条数）
+  check('密度: 默认截断为 1e-6', Math.abs(st.settings.cutoff - 1e-6) < 1e-12, String(st.settings.cutoff));
+  check('密度: 截断滑块显示 1e-6', byId['cov'].textContent === '1e-6', byId['cov'].textContent);
+}
+
+console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
+process.exit(fail ? 1 : 0);

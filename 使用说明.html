@@ -1,0 +1,1316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ray 光线追踪模拟器 · 使用说明</title>
+<style>
+  * { box-sizing: border-box; }
+  :root {
+    --bg:#0b0e13; --panel:#12161d; --panel2:#171c25; --line:#262d39;
+    --ink:#e6edf3; --muted:#8b98a9; --accent:#4d9dff; --accent2:#7c5cff;
+    --ok:#2bbf6a; --warn:#ffb545; --danger:#ff4d6d;
+    --src:#ffcf5c; --mir:#6fd0ff; --gla:#7ce7c4; --pol:#c99bff; --blk:#ff8f8f; --oth:#a6b3c4;
+    --code:#1b2431; --codeink:#a9c7ff; --chip:#191f29;
+    --tbl:#141922; --tbl2:#111620;
+  }
+  html[data-theme="light"] {
+    --bg:#f2f5f9; --panel:#ffffff; --panel2:#f7f9fc; --line:#d6dee8;
+    --ink:#1e2733; --muted:#5c6875; --accent:#1668d6; --accent2:#6d4aff;
+    --ok:#12855b; --warn:#a56a00; --danger:#d62f4f;
+    --src:#b57f00; --mir:#0b6fa4; --gla:#0d7f63; --pol:#6f3adb; --blk:#b03030; --oth:#4a5563;
+    --code:#eef2f8; --codeink:#1a5bb0; --chip:#eef2f8;
+    --tbl:#ffffff; --tbl2:#f7f9fc;
+  }
+  html, body { margin:0; }
+  body {
+    background:var(--bg); color:var(--ink); font-size:15px; line-height:1.75;
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+
+  /* ---- 顶栏 ---- */
+  #topbar {
+    position:sticky; top:0; z-index:30; display:flex; align-items:center; gap:14px;
+    padding:10px 22px; background:color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter:blur(8px); border-bottom:1px solid var(--line);
+  }
+  #topbar .ttl { font-weight:700; font-size:15px; letter-spacing:.4px; }
+  #topbar .ttl span { color:var(--muted); font-weight:400; font-size:12.5px; margin-left:8px; }
+  #topbar .sp { flex:1; }
+  #q {
+    width:210px; padding:6px 10px; border-radius:7px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--ink); font-size:13px;
+  }
+  #q:focus { outline:none; border-color:var(--accent); }
+  .tb {
+    padding:6px 12px; border-radius:7px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--ink); font-size:12.5px; cursor:pointer;
+  }
+  .tb:hover { border-color:var(--accent); }
+
+  /* ---- 布局 ---- */
+  #wrap { display:flex; align-items:flex-start; }
+  nav {
+    position:sticky; top:53px; width:236px; flex:0 0 236px; height:calc(100vh - 53px);
+    overflow-y:auto; padding:16px 10px 40px 20px; border-right:1px solid var(--line);
+    font-size:13px;
+  }
+  nav .g { font-size:11px; letter-spacing:1.4px; color:var(--muted); margin:14px 0 6px; }
+  nav .g:first-child { margin-top:0; }
+  nav a { display:block; padding:3px 8px; border-radius:6px; color:var(--ink); opacity:.86; }
+  nav a:hover { background:var(--panel2); opacity:1; text-decoration:none; }
+  nav a.sub { padding-left:20px; font-size:12.5px; color:var(--muted); }
+  main { flex:1; min-width:0; padding:26px 34px 90px; max-width:1020px; }
+
+  h1 { font-size:26px; margin:6px 0 6px; letter-spacing:.5px; }
+  .lede { color:var(--muted); margin:0 0 26px; max-width:760px; }
+  h2 {
+    font-size:19px; margin:44px 0 12px; padding-bottom:7px; border-bottom:1px solid var(--line);
+    scroll-margin-top:70px;
+  }
+  h2 .num { color:var(--accent); font-weight:700; margin-right:9px; font-variant-numeric:tabular-nums; }
+  h3 { font-size:15.5px; margin:26px 0 8px; scroll-margin-top:70px; }
+  h4 { font-size:14px; margin:16px 0 6px; color:var(--muted); font-weight:600; }
+  p { margin:8px 0; }
+  ul, ol { margin:8px 0 8px 4px; padding-left:20px; }
+  li { margin:4px 0; }
+  code {
+    background:var(--code); color:var(--codeink); padding:1px 5px; border-radius:4px;
+    font-family:ui-monospace,Consolas,"Courier New",monospace; font-size:12.5px;
+  }
+  b, strong { color:var(--ink); }
+
+  /* ---- 表格 ---- */
+  table { width:100%; border-collapse:collapse; margin:10px 0 6px; font-size:13.5px; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { background:var(--panel2); color:var(--muted); font-weight:600; font-size:12.5px; letter-spacing:.3px; }
+  tbody tr:nth-child(odd) { background:var(--tbl); }
+  tbody tr:nth-child(even) { background:var(--tbl2); }
+  td:first-child { white-space:nowrap; }
+  .card table th:nth-child(2), .card table td:nth-child(2) { white-space:nowrap; }
+  .card table th:nth-child(3), .card table td:nth-child(3) { width:100%; }
+  .mono td:first-child { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; color:var(--codeink); }
+  .small { font-size:12.5px; color:var(--muted); }
+
+  /* ---- 元件卡片 ---- */
+  .card {
+    border:1px solid var(--line); border-left:3px solid var(--line); border-radius:10px;
+    padding:14px 16px 6px; margin:14px 0; background:var(--panel); scroll-margin-top:70px;
+  }
+  .card > .h { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:2px; }
+  .card > .h .nm { font-size:16px; font-weight:700; }
+  .card > .h .ic {
+    font-family:ui-monospace,Consolas,monospace; font-size:13px; color:var(--muted);
+    border:1px solid var(--line); border-radius:6px; padding:0 6px;
+  }
+  .card > .h .cat {
+    font-size:11px; letter-spacing:.6px; padding:1px 8px; border-radius:999px;
+    border:1px solid var(--line); color:var(--muted);
+  }
+  .card p.def { margin:6px 0 10px; }
+  .card.src   { border-left-color:var(--src); }
+  .card.mir   { border-left-color:var(--mir); }
+  .card.gla   { border-left-color:var(--gla); }
+  .card.pol   { border-left-color:var(--pol); }
+  .card.blk   { border-left-color:var(--blk); }
+  .card.oth   { border-left-color:var(--oth); }
+
+  .vr { margin:8px 0 10px; padding:9px 12px; border-radius:8px; background:var(--panel2); border:1px dashed var(--line); font-size:13.5px; }
+  .vr .t { font-size:11px; letter-spacing:1.2px; color:var(--muted); display:block; margin-bottom:3px; }
+  .vr .d2, .vr .d3 { display:block; margin:2px 0; padding-left:22px; position:relative; }
+  .vr .d2::before, .vr .d3::before {
+    position:absolute; left:0; top:0; font-size:10.5px; font-weight:700; letter-spacing:.5px;
+    border-radius:4px; padding:1px 4px; line-height:1.5;
+  }
+  .vr .d2::before { content:"2D"; background:rgba(77,157,255,.16); color:var(--accent); }
+  .vr .d3::before { content:"3D"; background:rgba(124,92,255,.16); color:var(--accent2); }
+
+  .note, .warn, .tip {
+    border-radius:9px; padding:11px 14px; margin:12px 0; font-size:13.8px;
+    border:1px solid var(--line); border-left-width:3px; background:var(--panel);
+  }
+  .note { border-left-color:var(--accent); }
+  .warn { border-left-color:var(--warn); }
+  .tip  { border-left-color:var(--ok); }
+  .note .k, .warn .k, .tip .k { font-weight:700; margin-right:6px; }
+  .note .k { color:var(--accent); }
+  .warn .k { color:var(--warn); }
+  .tip  .k { color:var(--ok); }
+
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  @media (max-width:1000px) { .grid2 { grid-template-columns:1fr; } }
+  .kbd {
+    display:inline-block; min-width:20px; text-align:center; padding:1px 6px; margin:0 1px;
+    border:1px solid var(--line); border-bottom-width:2px; border-radius:5px;
+    background:var(--panel2); font-family:ui-monospace,Consolas,monospace; font-size:12px;
+  }
+  .hidden { display:none !important; }
+  .tag-i { font-size:11px; color:var(--muted); border:1px solid var(--line); border-radius:5px; padding:0 5px; margin-left:4px; }
+
+  footer { margin-top:56px; padding-top:14px; border-top:1px solid var(--line); color:var(--muted); font-size:12.5px; }
+
+  @media print {
+    #topbar, nav { display:none; }
+    main { max-width:none; padding:0; }
+    body { background:#fff; color:#000; font-size:11pt; }
+    .card, table, .vr, .note, .warn, .tip { break-inside:avoid; }
+    h2 { break-after:avoid; }
+    a { color:#000; }
+  }
+</style>
+</head>
+
+<body>
+<div id="topbar">
+  <div class="ttl">Ray 光线追踪模拟器<span>使用说明</span></div>
+  <div class="sp"></div>
+  <input id="q" type="search" placeholder="搜索元件 / 参数（如 焦距、百叶、偏振）" />
+  <button class="tb" id="themeBtn" type="button">浅色</button>
+  <button class="tb" id="printBtn" type="button">打印 / PDF</button>
+</div>
+
+<div id="wrap">
+<nav>
+  <div class="g">开始</div>
+  <a href="#quick">1 · 五分钟上手</a>
+  <a href="#ui">2 · 界面分区</a>
+  <a href="#ops">3 · 基本操作</a>
+  <a href="#keys" class="sub">快捷键速查</a>
+  <a href="#expr" class="sub">参数里写公式</a>
+  <a href="#global">4 · 全局设置</a>
+  <a href="#views">5 · 四种视图模式</a>
+
+  <div class="g">元件</div>
+  <a href="#elements">6 · 元件总览</a>
+  <a href="#src">7 · 光源</a>
+  <a href="#mirror">8 · 反射镜</a>
+  <a href="#glass">9 · 玻璃 / 透镜</a>
+  <a href="#polar">10 · 偏振</a>
+  <a href="#polcolor" class="sub">偏振着色（红 → 紫 → 蓝）</a>
+  <a href="#blocker">11 · 阻挡</a>
+  <a href="#other">12 · 其他</a>
+
+  <div class="g">参考</div>
+  <a href="#d2d3d">13 · 2D 与 3D 的差异</a>
+  <a href="#units">14 · 坐标、单位、模型</a>
+  <a href="#limits">15 · 已知局限</a>
+  <a href="#faq">16 · 常见问题</a>
+</nav>
+
+<main>
+
+<h1>Ray 光线追踪模拟器 · 使用说明</h1>
+<p class="lede">
+  这是一个二维几何光学的光线追踪工具：左侧选元件摆在画布上，引擎就按几何光学（反射、折射、衍射、偏振逐段计算）把光路算出来，
+  并用四种视图模式把实像、虚像、观察者成像显示出来。同一份场景可以切换到三维视角看它的立体形态。
+  本文覆盖每个按钮、每个元件、每个参数的作用，以及<b>同一元件在 2D 和 3D 里为什么看起来不一样</b>。
+</p>
+
+<!-- ============================================================ -->
+<h2 id="quick"><span class="num">1</span>五分钟上手</h2>
+
+<ol>
+  <li><b>放光源</b>：左侧「光源」→ <span class="tag-i">●</span> 点光源，在画布左侧点一下，它向四面八方发光（默认发散角 360°）。</li>
+  <li><b>放元件</b>：左侧「玻璃/透镜」→ <span class="tag-i">⌐</span> 理想透镜，在光源右边拖一条竖线。光线立刻被折向焦点。</li>
+  <li><b>看成像</b>：右侧「视图模式」选<b>全部像点</b>，画布上出现黄点＝实像、橙点＝虚像。</li>
+  <li><b>切三维</b>：画布右上角点 <b>3D</b>，右键拖动绕着透镜转一圈，能看到透镜不是一条线而是一片曲面。</li>
+</ol>
+
+<div class="tip">
+  <span class="k">第一次用建议先点</span> 右侧「场景 → 载入演示场景」，得到「点光源 + 理想透镜 + 平面镜 + 光栅」四个元件的标准场景，
+  再逐个改参数，比从空白开始摸索快。
+</div>
+
+<!-- ============================================================ -->
+<h2 id="ui"><span class="num">2</span>界面分区</h2>
+
+<table>
+  <thead><tr><th>区域</th><th>里面有什么</th></tr></thead>
+  <tbody>
+    <tr><td>左侧工具栏</td><td>按分类列出全部元件：<b>光源 / 反射镜 / 玻璃·透镜 / 偏振 / 阻挡 / 其他</b>。低频元件收在各分类的 <code>更多 ▾</code> 里：点一下展开，再点收起。</td></tr>
+    <tr><td>中间画布</td><td>光路、元件、选中高亮都画在这里。左上角浮层是<b>操作提示</b>（当前工具怎么放、选中了什么）；左下角是<b>状态</b>（光线数 / 元件数 / 当前缩放倍率）；右上角是 <b>2D / 3D</b> 切换。</td></tr>
+    <tr><td>右侧面板</td><td>上：<b>撤销 / 重做</b>。中：<b>属性</b>（选中元件的全部参数，含位置坐标与 3D 纵深 / 姿态）。下：<b>全局设置</b>与<b>场景</b>操作（保存 / 载入 / 导出 PNG）。</td></tr>
+  </tbody>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="ops"><span class="num">3</span>基本操作</h2>
+
+<h3>放置元件</h3>
+<p>元件按放置方式分六种，选好工具后画布左上角会提示当前该怎么点：</p>
+<table>
+  <thead><tr><th>方式</th><th>操作</th><th>典型元件</th></tr></thead>
+  <tbody>
+    <tr><td>两点（线 / 轴）</td><td>点第一下放下起点，移动鼠标拉出方向与长度，点第二下确认。<kbd>Esc</kbd> 取消。</td><td>平面镜、理想透镜、平面玻璃、分束镜、光栅、偏振片、波片、探测器、标尺、箭头、百叶</td></tr>
+    <tr><td>一点</td><td>点一下就放好。</td><td>点光源、文本</td></tr>
+    <tr><td>两点（位置 + 朝向）</td><td>点第一下放<b>光源位置</b>，移动鼠标时朝向与张角边界有虚线预览，点第二下确定<b>朝向</b>。<kbd>Esc</kbd> 取消。</td><td>角度光源</td></tr>
+    <tr><td>圆心 + 半径</td><td>点中心，再移动鼠标定半径，点第二下确认。</td><td>圆形玻璃、圆形遮挡、量角器、凹面光栅</td></tr>
+    <tr><td>方块</td><td>点一下生成一个默认方框，之后拖四角顶点改形状。</td><td>玻璃块</td></tr>
+    <tr><td>三段式（曲线）</td><td>点两点定<b>两端（口径）</b>，移动鼠标拖出<b>曲率</b>，点第三下确认。</td><td>抛物面镜、圆弧镜、曲线镜、自定义镜 y=f(x)、自定义玻璃、自定义曲面</td></tr>
+    <tr><td>自由笔画</td><td>按住左键拖动连续画，抬笔即成一条曲线。</td><td>画笔（纯装饰）</td></tr>
+  </tbody>
+</table>
+
+<h3>选择、移动、改形状</h3>
+<ul>
+  <li><b>选择工具</b>下鼠标移到元件上会高亮并变成移动光标，点一下选中。</li>
+  <li><b>拖动主体</b>＝平移（多选时整体平移）；<b>拖动端点</b>（实心红点）＝改长度 / 朝向；<b>拖动空心圆</b>＝改曲率（抛物面镜的空心圆就在焦点上，拖远变平、拖近变弯）。</li>
+  <li><b>黄色方块手柄</b>＝发光方向（点光源 / 角度光源 / 光束）。</li>
+  <li><b>框选</b>：空白处按住左键拖一个矩形。<kbd>Shift</kbd>+点击 加选 / 减选，<kbd>Ctrl</kbd>+<kbd>A</kbd> 全选。</li>
+  <li><b>方向键</b>微调 1 单位，<kbd>Shift</kbd>+方向键 10 单位。<kbd>Del</kbd> 删除，<kbd>Esc</kbd> 取消当前操作 / 清空选区。</li>
+  <li>右侧属性面板可以直接输入<b>精确坐标</b>与全部数值参数；改完全画布即时重算。</li>
+</ul>
+
+<h3>视图缩放与平移</h3>
+<ul>
+  <li><b>2D</b>：滚轮缩放（以光标为中心）；<b>中键拖 / 右键拖 / 按住空格拖</b>平移。</li>
+  <li><b>3D</b>：滚轮缩放；<b>右键拖</b>＝绕旋转中心转（转盘式，竖直方向永远竖直、不会歪）；<b>中键拖</b>（或 <kbd>空格</kbd>+左键 / <kbd>Alt</kbd>+左键）＝平移；<b>左键</b>＝点选，空白处拖＝框选。</li>
+  <li><b>3D 的旋转中心是选中的元件</b>：选什么就绕着它转；取消选中（点空白 / <kbd>Esc</kbd>）回到绕画面中心。屏幕上的红色小十字标出中心位置。</li>
+</ul>
+
+<h3>命名与锁定</h3>
+<p>每个元件都有一个自动编号的名字（如「理想透镜 1」），可在属性面板改。勾选<b>锁定</b>后不能拖动、不能改参数，但仍然可以选中和删除，画布上会显示小锁标记 —— 锁的是误拖动，不是防删。</p>
+
+<h3 id="keys">快捷键速查</h3>
+<table>
+  <thead><tr><th>快捷键</th><th>作用</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>撤销</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> 或 <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>重做</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>复制 / 粘贴（粘贴出的元件自动成为新选区，可直接拖走）</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>原位复制一份</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>全选</td></tr>
+    <tr><td><kbd>Del</kbd> / <kbd>Backspace</kbd></td><td>删除选中</td></tr>
+    <tr><td>方向键 / <kbd>Shift</kbd>+方向键</td><td>微调 1 / 10 单位</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>取消放置、清空选区、回到选择工具</td></tr>
+    <tr><td>空格 + 拖动</td><td>平移视图</td></tr>
+    <tr><td>滚轮</td><td>缩放</td></tr>
+  </tbody>
+</table>
+<p class="small">在输入框里打字时，快捷键不生效，不会误删元件。</p>
+
+<h3 id="expr">参数里写公式</h3>
+<p>所有数值参数都可以直接写算式，输入框会变蓝底表示「这是公式」。支持：</p>
+<ul>
+  <li>四则与乘方：<code>+ - * / % ^</code>，括号；</li>
+  <li>隐式乘法：<code>2pi</code>、<code>3(x+1)</code>；</li>
+  <li>常量：<code>pi</code>、<code>e</code>、<code>tau</code>；</li>
+  <li>函数：<code>sin cos tan asin acos atan sqrt abs min max floor ceil round log exp hypot sign pow</code>，以及
+    <code>deg(30)</code>（30° 换成弧度）、<code>todeg(x)</code>（弧度换成度）。</li>
+</ul>
+<p><b>三角函数用弧度</b>：想写 30° 要写 <code>sin(deg(30))</code>。写错时输入框变红、下面给出具体原因，元件保持上一个有效值。</p>
+
+<!-- ============================================================ -->
+<h2 id="global"><span class="num">4</span>全局设置</h2>
+
+<table>
+  <thead><tr><th>设置</th><th>作用</th><th>只在 2D</th></tr></thead>
+  <tbody>
+    <tr><td>视图模式</td><td>光线 / 延长线 / 全部像点 / 观察者所见，见<a href="#views">第 5 节</a>。</td><td>是</td></tr>
+    <tr><td>3D 视角</td><td>侧视（与 2D 完全重合）/ 立体 / 俯视 / 自由（拖拽旋转）。切到 3D 才出现。</td><td>3D</td></tr>
+    <tr><td>3D 光源</td><td>开：点光源 360° 发<b>整球</b>、角度光源发<b>椭圆锥</b>（上下张角＝面板里的上下张角，左右张角＝面板里的左右张角，两者相等就是正圆锥）、光束变<b>方柱</b>。关：退回平面光扇，与 2D 逐点一致，便于对照。</td><td>3D</td></tr>
+    <tr><td>观察者 x / y / 瞳孔半径</td><td>「观察者所见」模式下瞳孔的位置与大小，也可直接在画布上拖。</td><td>是</td></tr>
+    <tr><td>主题</td><td>深色（默认，光线最清楚）/ 浅色（白底，适合投影与打印）。只改画布配色，不改面板。</td><td>—</td></tr>
+    <tr><td>射线密度</td><td>当前视图模式发出的光线数（0.02–1，约 10–500 条/光源）。<b>光线模式与成像模式各记一份</b>：改哪一份取决于你现在在哪个模式。成像模式默认拉满，否则像点画不实。</td><td>—</td></tr>
+    <tr><td>按波长着色</td><td>开：颜色由波长（380–700 nm）决定，同时启用 Cauchy 色散 → 不同颜色折射率不同，会出现色差。关：统一按默认波长着色。</td><td>—</td></tr>
+    <tr><td>偏振着色</td><td>开：颜色改由<b>p / s 分光比</b>决定 —— <b>红＝P（面内）、蓝＝S（垂直纸面），按比例混合</b>，所以 45° 是<b>紫</b>（红蓝各半）、30° 是 75% 红＋25% 蓝，中间<b>不会出现绿</b>；<b>±θ 同色</b>（+30° 与 −30° 的 p/s 分量一样）；非偏振灰、圆偏振紫（更亮）。光线<b>逐段</b>上色，所以偏振片 / 波片 / 反射后在哪一段变成什么，一眼能看出来。<b>与「按波长着色」互斥</b>；可与「正确亮度」共存。详见<a href="#polcolor">第 10 节</a>。</td><td>—</td></tr>
+    <tr><td>正确亮度</td><td>把颜色累加从「逐条 alpha 叠加」换成<b>浮点光层 + 色调映射</b>。单条光线强度 = 亮度 ÷ 密度，所以<b>画面总亮度不随密度变化</b>，密度只影响平滑度。这个模式才谈得上「亮多少就是多少」。</td><td>是</td></tr>
+    <tr><td>颜色叠加</td><td>仅在「正确亮度」打开且 2D 时可用：<code>线性</code>（超出 1 的部分整体归一，保色相）/ <code>线性 RGB</code>（逐通道截断，易过曝）/ <code>Reinhard</code>（色调压缩，亮度跨度大时最稳）/ <code>强度伪彩</code>（亮度→对数彩虹，看功率分布）。</td><td>是</td></tr>
+    <tr><td>默认波长</td><td>新建光源的初始波长，以及「按波长着色」关闭时统一使用的颜色。</td><td>—</td></tr>
+    <tr><td>亮度截断</td><td><b>相对</b>阈值：一条光线的亮度衰减到<b>它自己出射亮度的这个比例</b>以下，就不再追、也不再画（对数滑块 1e-7 ~ 1e-1，默认 <b>1e-4</b> ＝ 万分之一）。<br>调高（往 1e-1 走）：只留主光路，画面干净、省算力；调低（往 1e-7 走）：把多次反射、鬼像、弱衍射级这些微弱杂光也追出来。<br><b>与射线密度、光源亮度都无关</b>——因为比的是比例，不是绝对功率。滑块下方的小字会直接写出「追到第几次 4% 反射」以及<b>当前场景实际截掉了几条分支</b>；如果场景里没有衰减（例如纯理想透镜 + 理想镜），它会提示<b>没有更弱的杂光</b>，此时拖动滑块不该有任何变化，属正常。</td><td>—</td></tr>
+    <tr><td>显示网格</td><td>2D 画背景网格；3D 里是<b>水平参考面</b>（地面）+ 一根贯穿竖直轴，与这个开关无关。</td><td>—</td></tr>
+  </tbody>
+</table>
+
+<div class="warn">
+  <span class="k">注意</span>「视图模式 / 正确亮度 / 颜色叠加 / 观察者」在 3D 视图里会<b>自动置灰</b>并给出原因的悬停提示 ——
+  因为 3D 只画光线折线，不做浮点光层、也不画延长线与像点。需要这些功能请切回 2D。
+</div>
+
+<h3>场景操作</h3>
+<table>
+  <thead><tr><th>按钮</th><th>作用</th></tr></thead>
+  <tbody>
+    <tr><td>载入演示场景</td><td>换成标准演示场景（点光源 + 理想透镜 + 平面镜 + 光栅）。会覆盖当前场景，可撤销。</td></tr>
+    <tr><td>清空 / 复位视图</td><td>清空所有元件（可撤销）/ 把缩放和平移恢复默认。</td></tr>
+    <tr><td>保存场景 / 载入场景</td><td>导出 / 导入 JSON（含全部元件、参数、公式、名称、锁定状态；不含视图模式与相机）。</td></tr>
+    <tr><td>导出 PNG</td><td>把当前画布（2D 或 3D）存成图片。</td></tr>
+  </tbody>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="views"><span class="num">5</span>四种视图模式（仅 2D）</h2>
+
+<table>
+  <thead><tr><th>模式</th><th>画什么</th><th>用来看什么</th></tr></thead>
+  <tbody>
+    <tr><td>光线</td><td>只画光线本身，按亮度调透明度。</td><td>光路走向、哪里被挡住、能量怎么衰减。日常最常用。</td></tr>
+    <tr><td>延长线（看虚像）</td><td>光线 + <b>橙色实线</b>（已折/反射光线反向延长，交点就是虚像）+ <b>灰色点线</b>（被挡住后本该去的方向）。</td><td>虚像位置、遮挡后的光本该打在哪。第 0 段（光源直接射出）不反向延长，否则整屏都是线。</td></tr>
+    <tr><td>全部像点</td><td><b>黄点＝实像</b>、<b>橙点＝虚像</b>、<b>灰点＝虚物</b>。这个模式会自动把密度调高，否则点亮不起来。</td><td>成像位置与虚实。成像靠「相邻两条光线求交」，所以光源的发射要密。</td></tr>
+    <tr><td>观察者所见</td><td><b>蓝色圆圈＝瞳孔</b>（可拖、可改半径），只有真正进入瞳孔的光线才画，蓝色虚线指向眼睛看到的像。</td><td>人眼/相机在这个位置能看到什么、看到多大的像。这个模式不显示虚物。</td></tr>
+  </tbody>
+</table>
+
+<div class="note">
+  <span class="k">成像为什么需要密光线</span>像点＝相邻两条出射光线的交点。光线太稀，相邻两条可能来自系统不同部位，交点就跑偏。
+  所以「全部像点」模式的密度是独立保存的（默认 1.0 ≈ 500 条），不要为了画面干净把它调低。
+</div>
+
+<!-- ============================================================ -->
+<h2 id="elements"><span class="num">6</span>元件总览</h2>
+
+<table>
+  <thead><tr><th>分类</th><th>元件</th><th>一句话</th></tr></thead>
+  <tbody>
+    <tr><td rowspan="4">光源</td><td>单光线</td><td>一条指定方向的细光线，用来标定一条光路。</td></tr>
+    <tr><td>光束</td><td>一条口径线上的一排平行光线（可带发散角）。</td></tr>
+    <tr><td>点光源</td><td>从一点向四周（或指定角度范围）发光。</td></tr>
+    <tr><td>角度光源</td><td>从一点朝某个方向打出一个扇形光；3D 里是上下、左右两个张角分别可调的<b>椭圆锥</b>。</td></tr>
+
+    <tr><td rowspan="9">反射镜</td><td>平面镜</td><td>镜面反射；可设介质折射率做菲涅耳镜。</td></tr>
+    <tr><td>圆弧镜</td><td>球面镜，有球差。</td></tr>
+    <tr><td>抛物面镜</td><td>旋转抛物面，平行光严格会聚到焦点。</td></tr>
+    <tr><td>理想镜</td><td>薄镜近轴模型，只由焦距 f 决定，无像差。</td></tr>
+    <tr><td>分束镜</td><td>按比例把一束光分成反射 + 透射两束。</td></tr>
+    <tr><td>自定义镜 y=f(x)</td><td>用一条方程曲线当镜面。</td></tr>
+    <tr><td>参数镜</td><td>用参数方程（x(t), y(t)）分段描述镜面。</td></tr>
+    <tr><td>曲线镜</td><td>两端点 + 拱顶的二次曲线镜（拖手柄调弯度）。</td></tr>
+    <tr><td>凹面光栅</td><td>在球面（弧面）上做反射式衍射，兼具聚焦与分光。</td></tr>
+
+    <tr><td rowspan="9">玻璃/透镜</td><td>平面玻璃</td><td>一张无限长的折射界面（n）。</td></tr>
+    <tr><td>圆形玻璃</td><td>圆形玻璃体（2D 是圆盘、3D 是球），有球差。</td></tr>
+    <tr><td>玻璃块</td><td>任意多边形玻璃体，顶点可拖。</td></tr>
+    <tr><td>理想透镜</td><td>薄透镜近轴模型，只由焦距 f 决定。</td></tr>
+    <tr><td>球面透镜</td><td>真双球面透镜，有球差、有边缘厚度。</td></tr>
+    <tr><td>自定义玻璃 y=f(x)</td><td>方程曲线与弦围成的玻璃体。</td></tr>
+    <tr><td>参数玻璃</td><td>参数曲线围成的玻璃体（透镜轮廓可任意写）。</td></tr>
+    <tr><td>正交百叶</td><td>微通道矩阵光波导板（MOW）：光在方形通道里多次镜面反射后从背面出去，板后成镜像实像。</td></tr>
+    <tr><td>单层百叶</td><td>正交百叶的其中一层，叶片倾角与方位可调。</td></tr>
+
+    <tr><td rowspan="2">偏振</td><td>偏振片</td><td>只让透光轴方向的分量通过（Malus cos²）。</td></tr>
+    <tr><td>波片</td><td>给两个正交分量之间加相位差：半波片转方向、四分之一波片线偏转圆偏。</td></tr>
+
+    <tr><td rowspan="4">阻挡</td><td>遮挡块</td><td>一条线，完全吸收光线。</td></tr>
+    <tr><td>圆形遮挡</td><td>圆形吸收体。</td></tr>
+    <tr><td>光阑</td><td>中间开一条缝，其余挡光。</td></tr>
+    <tr><td>衍射光栅</td><td>透射式 / 反射式多缝衍射，分出各级次。</td></tr>
+
+    <tr><td rowspan="7">其他</td><td>探测器</td><td>不挡光，记录打到的功率与偏振态。</td></tr>
+    <tr><td>标尺</td><td>带刻度的标尺（纯装饰）。</td></tr>
+    <tr><td>量角器</td><td>整圈量角器，量入射/反射/折射角（纯装饰）。</td></tr>
+    <tr><td>文本</td><td>文字标注（纯装饰）。</td></tr>
+    <tr><td>箭头</td><td>带箭头的直线标注（纯装饰）。</td></tr>
+    <tr><td>画笔</td><td>手绘折线标注（纯装饰）。</td></tr>
+    <tr><td>自定义曲面</td><td>曲线轮廓的示意面（纯装饰，不参与光学计算）。</td></tr>
+  </tbody>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="src"><span class="num">7</span>光源</h2>
+<p>四个光源共用两类偏振参数；「偏振」下拉的五种取值见<a href="#polar">第 10 节</a>。</p>
+
+<div class="card src" data-k="单光线 singleRay 光源">
+  <div class="h"><span class="nm">单光线</span><span class="ic">→</span><span class="cat">光源</span></div>
+  <p class="def">一条理想细光线。从 <b>p1 出发、朝 p2 方向</b>，两端点都可以拖。用来标定一条特定入射条件的光路（比如单独看某条边缘光线会不会被挡住）。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>亮度</td><td>1</td><td>这条光线的功率。反射/折射后按物理定律衰减，画面上表现为透明度变化。</td></tr>
+      <tr><td>波长(nm)</td><td>550</td><td>决定颜色；开了「按波长着色」后还决定折射率（Cauchy 色散）。</td></tr>
+      <tr><td>偏振</td><td>未偏振</td><td>初始偏振态（自然光 / 线偏振按角度 / 圆偏振 / s / p）。</td></tr>
+      <tr><td>偏振角(°)</td><td>0</td><td>线偏振方向：0° 在纸面内（P），90° 垂直纸面（S），中间值连续过渡。<b>选 s / p 时也会叠加在这个角度上</b>，所以任何方向都能设。配合「偏振着色」可以直接看到颜色。</td></tr>
+      <tr><td>旋向</td><td>右旋</td><td>「圆偏振」时生效：右旋 / 左旋。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条从 p1 到 p2 的直线。</span>
+    <span class="d3">同一条直线，只是摆在三维空间里；光源位置画成一个方块标记。<b>不受「3D 光源」开关影响</b>（它本来就只有一条）。</span>
+  </div>
+</div>
+
+<div class="card src" data-k="光束 beam 光源 平行光">
+  <div class="h"><span class="nm">光束</span><span class="ic">≡</span><span class="cat">光源</span></div>
+  <p class="def">沿一条线段（发光口径）均匀排布的一排光线。光线方向恒<b>垂直于这条口径线</b>：把 p1→p2 在屏幕上顺时针转 90° 就是出射方向。所以画一条竖线得到水平光，画一条横线得到竖直光；想翻转方向就把两端点反过来点。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>亮度</td><td>1</td><td>整束的总功率，平均分给每条光线。</td></tr>
+      <tr><td>波长(nm)</td><td>550</td><td>颜色 / 色散。</td></tr>
+      <tr><td>发散角(°)</td><td>0</td><td>0＝严格平行光；大于 0 时每个位置发出一个小扇（±发散角/2），可用来模拟有发散度的准直光源。</td></tr>
+      <tr><td>Lambert 余弦</td><td>关</td><td>开：扇内各方向亮度按 cos 衰减（朗伯发射体）；关：扇内各方向等亮。</td></tr>
+      <tr><td>偏振 / 偏振角 / 旋向</td><td>未偏振</td><td>同上。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">口径上的一排点，每点发一条（或一小组）光线，同一平面内传播。</span>
+    <span class="d3">「3D 光源」开且<b>发散角 = 0</b> 时：口径扩展成一个方形面，整束变成<b>方柱</b>（每边最多 80 条，避免算力爆掉）；关：与 2D 逐点相同的一条光带。<b>若发散角 &gt; 0，3D 里仍退回平面光扇</b>（每点的小扇还在同一个平面内），不会变成三维光柱。</span>
+  </div>
+</div>
+
+<div class="card src" data-k="点光源 pointSource 光源 全向">
+  <div class="h"><span class="nm">点光源</span><span class="ic">●</span><span class="cat">光源</span></div>
+  <p class="def">从一点向四周发光。默认 360° 全向，可收窄成一个扇形，并用黄色方块手柄整体转向。做成像、找焦点最常用。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>发散角(°)</td><td>360</td><td>360＝全向；小于 360 时只在这个张角内发光（以「旋转角」为中心对称展开）。</td></tr>
+      <tr><td>旋转角(°)</td><td>0</td><td>发光中心方向。<b>0° 表示朝下，90° 朝右，180° 朝上，270° 朝左</b>（屏幕上是顺时针增加）。</td></tr>
+      <tr><td>亮度</td><td>1</td><td>总功率，平均分给每条光线。</td></tr>
+      <tr><td>波长 / 偏振 / 偏振角 / 旋向</td><td>550 / 未偏振</td><td>同上。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一个平面光扇：360° 就是一圈光线。</span>
+    <span class="d3">「3D 光源」开：360° 变成<b>向整个空间均匀发射的球面光</b>（按立体角均匀取方向）；收窄张角则变成一个<b>圆锥光束</b>。关：退回 2D 那把平面扇。</span>
+  </div>
+</div>
+
+<div class="card src" data-k="角度光源 angleSource 光源 扇形 椭圆锥 上下张角 左右张角">
+  <div class="h"><span class="nm">角度光源</span><span class="ic">◔</span><span class="cat">光源 · 更多</span></div>
+  <p class="def">就是「朝某个方向打出一个扇形」的点光源。与点光源的区别在于两个张角可以<b>分开设</b>，以及默认值：<b>上下张角 60°</b>、中心朝下，适合做定向照明（例如斜射到镜面上看布儒斯特角）。</p>
+  <p class="def">放置要<b>点两下</b>：第一下是光源位置，第二下是朝向（移动鼠标时朝向和张角边界会以虚线预览）。放好之后拖<b>黄色方块手柄</b>也能改朝向。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>中心朝向(°)</td><td>0</td><td>扇形中线方向。0° 朝下、90° 朝右（同点光源的旋转角）。</td></tr>
+      <tr><td>上下张角(°)</td><td>60</td><td>元件平面内的总张角，光线在这个范围内均匀分布。<b>2D 里看到的就是这一张扇面</b>；3D 里它决定椭圆锥的竖直半轴（＝上下张角的一半）。</td></tr>
+      <tr><td>左右张角(°)</td><td>同上下张角</td><td>垂直于元件平面的<b>纵深总张角</b>，<b>只在 3D 里体现</b>，2D 画布上看不到任何变化。等于上下张角时是正圆锥；比它小是扁锥（纵深薄、扇面宽）；<b>填 0 则所有光线都落回元件平面</b>，成为一层平光片。</td></tr>
+      <tr><td>亮度 / 波长 / 偏振</td><td>1 / 550 / 未偏振</td><td>同上。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一个平面扇形光，张角＝<b>上下张角</b>。</span>
+    <span class="d3">「3D 光源」开：变成<b>椭圆锥</b>——上下张角决定锥在元件平面内张开多大（与 2D 扇面一致），左右张角决定纵深方向张开多大，两个方向各自独立；关：退回平面扇形。</span>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mirror"><span class="num">8</span>反射镜</h2>
+
+<div class="card mir" data-k="平面镜 mirror 反射 金属 介质 菲涅耳">
+  <div class="h"><span class="nm">平面镜</span><span class="ic">│</span><span class="cat">反射镜</span></div>
+  <p class="def">最常用的一面镜子，按镜面反射定律（入射角＝反射角）反射，且不改变光的会聚/发散性质（不聚焦）。两面都可入射，从背面打也一样反射。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>介质折射率</td><td>0</td><td><b>0＝金属镜</b>：反射率 100%，偏振态原样保持（s 与 p 振幅相同、只整体翻一个几何符号）。<br>
+        <b>&gt;1</b>（如 1.5）：当成裸介质表面，按菲涅耳 Rs / Rp 分别计算 → 布儒斯特角上 p 分量精确为 0，反射光变成纯 s 偏振，反射率也随角度大幅变化（正入射约 4%，掠射趋近 100%）。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条线段。</span>
+    <span class="d3">沿面外法向<b>平移扫掠</b>成一块<b>竖立的矩形镜面</b>：宽度＝口径（p1→p2 长度），纵深＝同样长度。纵深方向上超出这个范围的光线不会被它接住。</span>
+  </div>
+</div>
+
+<div class="card mir" data-k="圆弧镜 arcMirror 球面镜 球差">
+  <div class="h"><span class="nm">圆弧镜</span><span class="ic">⌒</span><span class="cat">反射镜</span></div>
+  <p class="def">球面镜（一段真圆弧）。平行光反射后<b>不会</b>严格会聚到一点 —— 边缘光线焦点比近轴光线更近，这就是球差。半径 R = L²/(8·|拱高|) + |拱高|/2，其中 L 是口径。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>（无独立数值参数）</td><td>—</td><td>形状完全由<b>两端点 + 自由第三点 p3（弧上一点）</b>决定。拖选中的空心圆＝改拱高（在弧顶），拱高越大越弯、半径越小。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一段圆弧线。</span>
+    <span class="d3">绕对称轴<b>回转</b>成真球面的一条球带（不是圆柱面），所以纵深方向的光线同样会聚。</span>
+  </div>
+</div>
+
+<div class="card mir" data-k="抛物面镜 parabolicMirror 聚焦 焦距">
+  <div class="h"><span class="nm">抛物面镜</span><span class="ic">⌣</span><span class="cat">反射镜</span></div>
+  <p class="def">严格成像的曲面镜：<b>平行于光轴的光全部精确会聚到焦点</b>，没有球差。焦距 f = L²/(16·|拱高|)。卫星天线、望远镜主镜就是这个形状。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>（无独立数值参数）</td><td>—</td><td>由两端点 + 顶点（p3）决定。<b>空心圆就在焦点上</b>：拖远→拱高变小→焦距变长（更平）；拖近→焦距变短（更弯）。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条抛物线。</span>
+    <span class="d3">绕对称轴<b>回转</b>成真旋转抛物面，焦点是一个点（不是一条线）—— 在 3D 里才能验证「焦点确实是一个点」。</span>
+  </div>
+</div>
+
+<div class="card mir" data-k="理想镜 idealMirror 薄镜 焦距">
+  <div class="h"><span class="nm">理想镜</span><span class="ic">×</span><span class="cat">反射镜</span></div>
+  <p class="def">薄镜近轴模型：不管形状，只用焦距 f 决定偏折，<b>所有平行光严格交于一点</b>，无任何像差。用来先验证光路结构，再换成真实曲面镜看像差。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>焦距 f</td><td>100</td><td>正：凹面镜（会聚）；负：凸面镜（发散，成虚像）。|f| 越小越弯。口径由 p1→p2 决定，口径外的光不参与。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条线段。</span>
+    <span class="d3">几何上画成沿法向扫掠的薄片，但<b>物理按三维薄镜公式算</b>（把光线分解到镜面的两个方向分别偏折），所以在 3D 里两个方向都正确聚焦，不会只在剖面内聚焦。</span>
+  </div>
+</div>
+
+<div class="card mir" data-k="分束镜 beamSplitter 半透半反 透射比">
+  <div class="h"><span class="nm">分束镜</span><span class="ic">▦</span><span class="cat">反射镜</span></div>
+  <p class="def">把一束光同时分出反射与透射两束（干涉仪、双光束实验的基础元件）。两束都继承入射光的偏振态与相位信息。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>透射比 T</td><td>0.5</td><td>透射束拿 T，反射束拿 1−T。T=0.5 是半透半反；T=0 等于普通镜；T=1 等于透明。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条线段，分出两束。</span>
+    <span class="d3">扫掠成一块矩形平面，两个方向都能分光。</span>
+  </div>
+</div>
+
+<div class="card mir" data-k="自定义镜 customMirror 方程 y=f(x)">
+  <div class="h"><span class="nm">自定义镜 y=f(x)</span><span class="ic">∿</span><span class="cat">反射镜 · 更多</span></div>
+  <p class="def">镜面形状写成一条方程。横坐标沿 p1→p2 归一化到 −1…+1，纵坐标以<b>半弦长</b>为单位，所以同一条方程在任意口径下形状相同（相似缩放）。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>方程 y=f(x)</td><td><code>0.5*sqrt(1-x^2)</code></td><td>镜面母线。x∈[−1,1]；y=0 是那条弦。<b>写得不对会报错</b>并不参与计算。例：<code>0.5*(x^2)</code> 抛物、<code>0.4*sin(3*x)</code> 波浪、<code>-0.6*sqrt(1-x^2)</code> 反向圆弧。</td></tr>
+      <tr><td>采样步长(px)</td><td>3</td><td>把方程离散成折线时的点间距。越小越平滑但越慢；形状有剧烈变化时调小。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">按方程画出的曲线。</span>
+    <span class="d3">绕对称轴<b>回转</b>成旋转曲面（母线就是这条方程曲线）。</span>
+  </div>
+</div>
+
+<div class="card mir" data-k="参数镜 paramMirror 参数方程">
+  <div class="h"><span class="nm">参数镜</span><span class="ic">⟳</span><span class="cat">反射镜 · 更多</span></div>
+  <p class="def">用参数方程 x(t), y(t) 描述镜面，可以画闭合或开放曲线，也可以由多段拼成一个复杂形状。坐标相对元件的锚点（origin）。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>分段列表</td><td>1 段圆：<code>x=50cos t, y=50sin t, t∈[0,2π]</code></td><td>每段给 x(t)、y(t)、t 的起止与步长；多段按顺序首尾相连成一条曲线。<b>每段可单独删除</b>，也可以「添加分段」。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">由参数曲线画出的镜面线。</span>
+    <span class="d3">回转成旋转曲面。</span>
+  </div>
+</div>
+
+<div class="card mir" data-k="曲线镜 curveMirror 拱高">
+  <div class="h"><span class="nm">曲线镜</span><span class="ic">∿</span><span class="cat">反射镜 · 更多</span></div>
+  <p class="def">三段式放置的二次曲线镜：两端点定口径，第三点定拱顶。与抛物面镜的区别是它的曲线是<b>插值出来的二次曲线</b>，不保证严格聚焦，适合随手画一个弯的反射面。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>凸起</td><td>60</td><td>拱高（派生量，随空心圆手柄同步）。正值向一侧弯，负值向另一侧；|凸起| 越大越弯。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条曲线。</span>
+    <span class="d3">回转成旋转曲面。</span>
+  </div>
+</div>
+
+<div class="card mir" data-k="凹面光栅 concaveDiffractionGrating 分光">
+  <div class="h"><span class="nm">凹面光栅</span><span class="ic">⌇</span><span class="cat">反射镜 · 更多</span></div>
+  <p class="def">在球面（圆弧）上刻光栅：<b>同时聚焦与分光</b>，是光谱仪里最常见的结构。反射式，各级衍射光从同一侧出射。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>刻线密度(线/mm)</td><td>1000</td><td>光栅常数 d = 10⁶/密度（nm）。密度越大，同级次衍射角越大、分得越开，但可用的级次变少。</td></tr>
+      <tr><td>缝宽比</td><td>0.5</td><td>单缝宽度 / 光栅常数。决定各级次之间的强度分布（单缝衍射包络）：0.5 时偶数级缺级；越小中央级越宽越亮。</td></tr>
+      <tr><td>自定义强度</td><td>关</td><td>开：忽略物理公式，直接给各级次指定相对强度。</td></tr>
+      <tr><td>强度[m=0,±1…]</td><td>1, 0.5, 0.5</td><td>顺序是 <b>0 级、+1 级、−1 级、+2 级、−2 级…</b>。用来模拟镀膜光栅的级次效率。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一段圆弧 + 刻度线。</span>
+    <span class="d3">按轮廓沿纵深<b>挤出</b>成一段圆弧柱面（不是球带）。衍射方向仍在入射面上计算。</span>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="glass"><span class="num">9</span>玻璃 / 透镜</h2>
+
+<p>四种折射体（平面玻璃、圆形玻璃、玻璃块、球面透镜、自定义 / 参数玻璃）共用三个参数，含义完全一样：</p>
+<table>
+  <thead><tr><th>共用参数</th><th>作用</th></tr></thead>
+  <tbody>
+    <tr><td>折射率 n</td><td>1＝空气；1.33 水；1.5 普通玻璃；1.7–1.9 高折射火石玻璃；2.4 金刚石。越大偏折越强、玻璃填充色越深。默认 1.5。</td></tr>
+    <tr><td>Cauchy B(μm²)</td><td>色散系数：n(λ) = n + B/λ²。<b>只有打开「按波长着色」才生效</b>。默认 0.004，接近普通冕牌玻璃；设 0 则无色的色差。</td></tr>
+    <tr><td>部分反射(Fresnel)</td><td>开：界面同时产生反射光与折射光（按菲涅耳 Rs/Rp，会正确产生偏振与布儒斯特效应）。关：只有折射光，画面干净但漏掉表面反射（如鬼影、全内反射前的部分反射）。</td></tr>
+  </tbody>
+</table>
+
+<div class="card gla" data-k="平面玻璃 planeInterface 界面 折射 n">
+  <div class="h"><span class="nm">平面玻璃</span><span class="ic">▭</span><span class="cat">玻璃/透镜</span></div>
+  <p class="def"><b>一张无限长的折射界面</b>，不是一块有厚度的板：光越过这条线后就认为进入了半无限介质，一直沿直线走到画布外。</p>
+  <div class="warn">
+    <span class="k">怎么用</span>要模拟一块平板玻璃，请放<b>两张平行</b>的平面玻璃（中间夹着的那层就是玻璃），这样才能看到「平移但不改变方向」的侧移效果。
+    只放一张时，出射侧没有第二个界面，光不会折回空气。
+  </div>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条无限长直线（画面上是<b>半个平面的大片淡色填充</b>，填充的边界就是那条界面线；只填充、不描边）。折射沿整条无限长直线发生，不是只在两个端点之间。</span>
+    <span class="d3">沿纵深扫掠成一个竖直平面，纵深范围约等于口径长度；超出范围的光线不受影响。</span>
+  </div>
+</div>
+
+<div class="card gla" data-k="圆形玻璃 circleGlass 球 透镜">
+  <div class="h"><span class="nm">圆形玻璃</span><span class="ic">◯</span><span class="cat">玻璃/透镜</span></div>
+  <p class="def">圆形截面的玻璃体（2D 里是一个圆盘，3D 里是一个球）。光穿过它会两次折射，因此有光焦度 —— 这其实就是一个厚透镜 / 玻璃球，有明显的球差。半径越小、n 越大，焦距越短。</p>
+  <table class="mono"><thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+  <tbody><tr><td>半径</td><td>60</td><td>拖动圆边手柄改变。半径与 n 共同决定会聚能力。</td></tr></tbody></table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一个实心圆盘，只填充不描边（填充深浅随 n 变化）。</span>
+    <span class="d3">绕直径<b>回转</b>成<b>球体</b>，纵深方向同样会聚。</span>
+  </div>
+</div>
+
+<div class="card gla" data-k="玻璃块 glassBlock 棱镜 多边形">
+  <div class="h"><span class="nm">玻璃块</span><span class="ic">▩</span><span class="cat">玻璃/透镜</span></div>
+  <p class="def">任意多边形玻璃体，最常用来当棱镜、平板玻璃、光纤段的截面。放置时生成一个方框，之后拖四个顶点改成任意四边形。</p>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">多边形截面。</span>
+    <span class="d3">沿面外法向<b>挤出</b>成棱柱（如三棱柱、方柱）。注：<b>3D 里这一类的偏振只跟着方向旋转参考系，不做 s/p 分解</b>，需要精确偏振请回 2D 看。</span>
+  </div>
+</div>
+
+<div class="card gla" data-k="理想透镜 idealLens 薄透镜 焦距">
+  <div class="h"><span class="nm">理想透镜</span><span class="ic">⌐</span><span class="cat">玻璃/透镜</span></div>
+  <p class="def">薄透镜近轴模型：不画厚度，只由焦距 f 决定偏折，<b>平行光严格会聚到焦点</b>，无像差。用它先验证成像关系（1/f = 1/u + 1/v）最快。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>焦距 f</td><td>100</td><td>正：凸透镜（会聚）；负：凹透镜（发散，成虚像）。口径由 p1→p2 长度决定，口径外的光直接穿过不偏折。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条线段（两端画竖短线示意）。</span>
+    <span class="d3">几何上画成薄片，物理按三维薄透镜公式算：两个方向都聚焦。俯视时能看到它是一个完整的圆形/方形通光口径，而不是一条线。</span>
+  </div>
+</div>
+
+<div class="card gla" data-k="球面透镜 sphericalLens 双凸 双凹 球差 R1 R2">
+  <div class="h"><span class="nm">球面透镜</span><span class="ic">◑</span><span class="cat">玻璃/透镜 · 更多</span></div>
+  <p class="def">真实透镜：两个球面 + 两条边缘，有中心厚度、有边缘厚度，因此<b>有球差</b>（边缘光线焦点更近）。适合检查「理想透镜」结论在真实面形下还成不成立。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>定义方式</td><td>曲率半径 R1/R2</td><td>选 <code>R1/R2</code> 直接给两个面的曲率半径；选 <code>焦距 f</code> 则由薄透镜公式反推 R（改 f 时自动改 R）。</td></tr>
+      <tr><td>前表面 R1 / 后表面 R2</td><td>100 / −100</td><td>正负号决定凸/凹，|R| 越小越弯。<b>R1 &gt; 0、R2 &lt; 0 是双凸（会聚）</b>；同号是弯月透镜；R1&lt;0、R2&gt;0 是双凹（发散）。</td></tr>
+      <tr><td>焦距 f</td><td>100</td><td>「定义方式＝焦距」时生效，按 1/f=(n−1)(1/R1−1/R2) 反推 R1、R2。</td></tr>
+      <tr><td>半口径</td><td>40</td><td>透镜的半径（半高）。口径越大，边缘越厚、球差越明显；也让更多光进入。</td></tr>
+      <tr><td>折射率 n / Cauchy B / 部分反射</td><td>1.5 / 0.004 / 开</td><td>同玻璃共用参数。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">两段球面弧 + 两条口径边围成的透镜剖面。</span>
+    <span class="d3">绕<b>光轴回转</b>成真实双球面透镜 —— 两个方向都聚焦。若按普通挤出，纵深方向就没有光焦度了，所以这里必须回转。</span>
+  </div>
+</div>
+
+<div class="card gla" data-k="自定义玻璃 customGlass 方程">
+  <div class="h"><span class="nm">自定义玻璃 y=f(x)</span><span class="ic">∿</span><span class="cat">玻璃/透镜 · 更多</span></div>
+  <p class="def">一条方程曲线与它的弦围成的玻璃体。x 沿 p1→p2 归一化到 −1…+1，y 以半弦长为单位。用它可以直接写一个非球面透镜的轮廓。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>方程 y=f(x)</td><td><code>0.5*sqrt(1-x^2)</code></td><td>上表面轮廓，弦是下表面。例：<code>0.6*(1-x^2)</code> 抛物面透镜、<code>0.5*abs(x)</code> 双斜面（棱镜）。</td></tr>
+      <tr><td>采样步长(px)</td><td>3</td><td>曲线离散精度。</td></tr>
+      <tr><td>折射率 / Cauchy / 部分反射</td><td>1.5 / 0.004 / 开</td><td>同上。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">曲线与弦围成的闭合区域。</span>
+    <span class="d3">沿纵深<b>挤出</b>成柱状体（不是回转体）。</span>
+  </div>
+</div>
+
+<div class="card gla" data-k="参数玻璃 paramGlass 参数方程 轮廓">
+  <div class="h"><span class="nm">参数玻璃</span><span class="ic">⟳</span><span class="cat">玻璃/透镜 · 更多</span></div>
+  <p class="def">用参数方程描述闭合轮廓的玻璃体，和参数镜同一套写法。默认是一个半径 50 的圆；改成椭圆、水滴形、任意透镜轮廓都可以。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>分段列表</td><td>1 段圆</td><td>每段 x(t)、y(t)、t 起止、步长；多段首尾相接。<b>要闭合</b>才围得成玻璃体。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">闭合轮廓内的玻璃色填充（只填充不描边）。</span>
+    <span class="d3">沿纵深<b>挤出</b>成柱体。</span>
+  </div>
+</div>
+
+<div class="card gla" data-k="正交百叶 louver MOW 微通道 光波导 平板透镜">
+  <div class="h"><span class="nm">正交百叶</span><span class="ic">☰</span><span class="cat">玻璃/透镜</span></div>
+  <p class="def">模拟像航 <b>MOW-PLATE</b> 那一类<b>微通道矩阵光波导平板透镜</b>：两片玻璃正交贴合，每片里密排着<b>垂直于板面</b>的镜面条，两层错开 90°，合起来是一格格 p×p、深 2t 的方形光管，四壁全镜面。</p>
+  <p>关键物理：<b>所有管壁都平行于板面法线</b>，所以光沿法线的分量守恒 —— 光永远不会被原路弹回，一定从背面出去；而横向分量每撞一次壁就翻一次符号。撞奇数次的那部分出射方向是入射方向的<b>镜像</b>，于是板后生成一个对称的<b>实像</b>（这就是 MOW 的"光场复制"）。撞 0 次的那部分直接透过去，成为背景漏光。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>单层厚度</td><td>3</td><td><b>通道深度</b>（两层合计 = 2×此值）。越厚，斜光在通道里走得越长、撞壁次数越多 → 越暗、越接近纯镜像出射；越薄越接近一块普通玻璃。</td></tr>
+      <tr><td>反光条间距</td><td>0.3</td><td><b>单胞宽度 p</b>。越小 = 通道越窄：0 次反射直穿的窗口半角 atan(p/t) 越小，准直性越强，但每撞一次都有 4% 损失，整体更暗。</td></tr>
+      <tr><td>百叶方位(°)</td><td>45</td><td><b>两族通道一起绕板面法线转</b>（就是绕 z 轴、垂直于 2D 画面的那根轴转，板本身不动）。0°＝一族沿板长、一族沿纵深（最规整，直穿窗最窄）；45°＝两族对称斜跨板面，方口的<b>对角线</b>正对板长，直穿窗放宽 √2 倍；90°＝与 0° 等价（两族互换）。超过直穿窗后两族同时在挡，撞壁次数是两族之和，所以 45° 一旦开始撞就衰减得比 0° 更快。</td></tr>
+      <tr><td>平板尺寸</td><td>由两端点长度决定</td><td>就是口径（p1→p2 的长度），改它时以板中心为基准向两侧伸缩。</td></tr>
+    </tbody>
+  </table>
+  <div class="note">
+    <span class="k">怎么读画</span>默认参数（厚 3、间距 0.3、方位 45°）对应直穿窗口半角约 <b>±8°</b>；把方位改成 0° 就回到 <b>±5.7°</b>。
+    也就是说接近法线的光干净穿过，斜着来的光会撞壁后镜像出射。每撞一次亮度乘 <b>0.96</b>（镜面反射率），所以大角度的光会明显更暗。
+    选中时板端会标出这个半角与当前方位角。
+  </div>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">只能看到<b>面内那一层</b>的通道（画成梳齿），第二层在侧视里正投影成板中央的一条线。方位角改变两族在侧视里的<b>投影间距</b>（p/|cosψ| 与 p/|sinψ|），转到 0° / 90° 时有一族整族排进纵深、只剩另一族，于是改画一条虚线示意。<b>方位角既不是 0° 也不是 90° 时，面内光线撞壁会被弹出面外</b>，2D 里看到的只是投影，精确方向要切 3D。</span>
+    <span class="d3">才看得见两层的<b>正交方通道</b>（用银 / 青两色区分两层），而且方位角是真的把两族条绕板面法线转过去了 —— 45° 时两族都斜跨板面，一排排 45° 的斜片。纵深方向的光同样被挡、被反射 —— 这是 2D 完全看不到的一维。</span>
+  </div>
+</div>
+
+<div class="card gla" data-k="单层百叶 louver1 叶片 倾角 方位 azimuth blade">
+  <div class="h"><span class="nm">单层百叶</span><span class="ic">≡</span><span class="cat">玻璃/透镜</span></div>
+  <p class="def">正交百叶的<b>其中一层</b>，用来单独研究一层的遮挡与偏折。物理是<b>逐段真弹跳</b>：光在叶片之间一步步行进，每步比较「到后表面」和「到最近一堵叶片」谁先到；撞墙就翻一次横向分量、亮度乘 0.96；从入射面拐出去的算被挡回。</p>
+  <p class="def"><b>撞一次墙＝一次镜面反射，而镜面反射是「相对入射面做镜像」：p 分量不变、s 分量反号。</b>
+  叶片方位把它们带斜之后（方位 ≠ 0°/90°），入射面本身就斜了，面内的 P 会被翻到面外去：
+  方位恰好 <b>45°</b> 时入射面斜 45°，面内 P 正好被翻成垂直纸面（S），也就是 <b>P↔S 互换</b>；
+  其他方位角得到的是中间角（颜色介于红蓝之间）。
+  于是方位 45° 时，撞壁<b>偶数次</b>（含一次都没撞）的光仍是 P，撞<b>奇数次</b>的光变成 S ——
+  一束纯 P 光穿过之后会<b>分成两族</b>，一片检偏器只能选过其中一族，另一族必然被挡。
+  方位 0°/90° 时叶片法线躺在纸面里、撞壁不改变面内偏振，这时检偏器才能干净地「要么全过、要么全挡」。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>单层厚度</td><td>3</td><td>通道深度。越厚越容易撞墙、整体越暗。</td></tr>
+      <tr><td>反光条间距</td><td>0.3</td><td>相邻叶片的间距。越密窗口越窄、越暗、越准直。</td></tr>
+      <tr><td>叶片倾角(°)</td><td>0</td><td><b>侧视方向上的倾斜</b>：叶片从板法线偏开 β。0°＝垂直板面。它把透光窗整体偏到一侧 —— 正入射的光撞一次后以 <b>2β</b> 出射（β=10°→出射 20°），板后的镜像实像也跟着偏。取负值则偏向另一侧。<b>2D 里直接看得见。</b></td></tr>
+      <tr><td>叶片方位(°)</td><td>0</td><td><b>绕板面法线转</b>（即"沿 z 轴"转）：把叶片从「沿板长一排」倒向「沿纵深一排」。0°＝等价于正交百叶的单层；90°＝叶片沿纵深排列，<b>侧视里一堵墙都撞不到（完全透明）</b>，只有纵深方向的分量被挡。<b>2D 里看不出任何变化，这是设计如此，要切 3D 才见。</b></td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">梳齿按叶片倾角斜着画；倾角 0° 时梳齿垂直板面。方位角在 2D 里唯一的痕迹是梳齿的投影间距变大（90° 时干脆不画梳齿，改用文字说明）。</span>
+    <span class="d3">叶片是真的<b>斜薄片</b>：倾角让叶片侧倾、方位让整排叶片转向。90° 时能直接看到叶片沿纵深排列、把纵深方向的光挡掉。</span>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="polar"><span class="num">10</span>偏振</h2>
+
+<p>每条光线都带完整的 <b>Stokes 四参量</b>：总功率 S0、面内−面外 S1、±45° 分量 S2、右旋−左旋 S3。
+所以自然光、部分偏振、线偏振、圆偏振、椭圆偏振都能表示，而不是只记「s 多还是 p 多」。</p>
+
+<h3>光源的偏振参数</h3>
+<table>
+  <thead><tr><th>取值</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td>未偏振（自然光）</td><td>s 与 p 各一半，DoP = 0。</td></tr>
+    <tr><td>线偏振（按角度）</td><td>由「偏振角」决定方向：<b>0° 在纸面内（p），90° 垂直纸面（s）</b>，中间值线性插值。</td></tr>
+    <tr><td>圆偏振</td><td>由「旋向」决定右旋 / 左旋，S3 = ±1。</td></tr>
+    <tr><td>线偏振 s（⊥纸面）</td><td>等价于「按角度」的 90°，快捷项。</td></tr>
+    <tr><td>线偏振 p（∥纸面）</td><td>等价于「按角度」的 0°，快捷项。</td></tr>
+  </tbody>
+</table>
+<p class="small">「偏振角」对 s / p 也生效（叠加在各自基准上）：s + 30° 等价于 120° 方向，不必为了一个角度改回「按角度」模式。</p>
+
+<h3 id="polcolor">偏振着色：让偏振方向变成颜色</h3>
+<p>全局设置里的 <b>偏振着色</b> 打开后，每条光线的颜色由它<b>自己的 p / s 分光比</b>决定，
+而不是由波长或主题决定。规则就一条：<b>红色 = P（面内）占多少，蓝色 = S（垂直纸面）占多少，直接按比例混合</b>。
+所以中间态永远是「百分之多少的红 + 百分之多少的蓝」，<b>红蓝之间是紫，不会出现绿</b>。</p>
+<table>
+  <thead><tr><th>方位角</th><th>分光比（p : s）</th><th>颜色</th></tr></thead>
+  <tbody>
+    <tr><td>0°（P，面内）</td><td>100% : 0%</td><td><b>红</b></td></tr>
+    <tr><td>30°</td><td>75% : 25%</td><td>紫红</td></tr>
+    <tr><td>45°</td><td>50% : 50%</td><td><b>紫</b>（正红正蓝各一半）</td></tr>
+    <tr><td>67°</td><td>25% : 75%</td><td>蓝紫</td></tr>
+    <tr><td>90°（S，垂直纸面）</td><td>0% : 100%</td><td><b>蓝</b></td></tr>
+  </tbody>
+</table>
+<p class="small"><b>比例按 sin² 而不是按角度线性分。</b>偏振分量是<b>功率</b>，p = cos²θ、s = sin²θ，
+所以 30° 不是「红蓝各 1/3 和 2/3」，而是 <b>75% 红 + 25% 蓝</b>；只有 45° 才是各半。
+这与探测器读出的「p 分量 / s 分量」是同一组数，可以直接对照。</p>
+<p class="small"><b>为什么 ±θ 同色？</b>+30° 与 −30° 的 p（面内）与 s（垂直纸面）分量大小完全一样，
+只差一个符号，也就是「光里有多少沿面内、多少垂直纸面」是同一个状态，所以给同一个颜色。
+180° 与 0° 同色、135° 与 45° 同色（同一条直线上，只是朝向反了）。</p>
+<p class="small"><b>光线离开纸面时（3D 斜射、斜百叶把光弹出面外）P/S 怎么算？</b>
+P 取「这条光线能有的、<b>最贴合纸面</b>的方向」，S 取剩下那个（尽量垂直纸面）。
+光线还在纸面内走时，这和「面内 / 垂直纸面」完全等价，数值逐位相同；被弹到纵深之后，
+P 自动退化成它在纸面上的投影方向 —— 这样红蓝的含义对任何方向都成立，
+颜色和「检偏片能不能透过」也就永远对得上。</p>
+<ul>
+  <li><b>逐段变色</b>：光线在偏振片、波片、反射镜、折射面处被改变的是「这一段的偏振」，
+    所以颜色也在那儿换 —— 自然光（灰）→ 偏振片后（红）→ 半波片后（蓝）能一路看出来。
+    2D 与 3D 都是逐段上色。</li>
+  <li><b>非偏振＝中性灰</b>：自然光没有分光比可言，按 DoP 往灰里稀释；<b>部分偏振</b>保留分光比例、
+    但整体变淡（DoP 0.5 就是「半淡」的同色，掺了一半灰）。</li>
+  <li><b>圆偏振</b>的 p / s 功率均等，所以也是<b>紫</b>，只是往白提了一档，与 45° 线偏振区分。
+    左右旋在颜色上不区分 —— 旋向看光源旁的<b>圆弧箭头</b>，定量看探测器的<b>椭圆率</b>读数（正负号）。</li>
+  <li><b>颜色只反映分光比，不反映强弱</b>：亮度仍然只由透明度（或「正确亮度」）表达，
+    所以衰减过的光线颜色不变、只是变暗。</li>
+  <li>与「按波长着色」<b>互斥</b>：一套颜色只能有一种语义，开一个会自动关掉另一个。
+    与「正确亮度」<b>可以共存</b>（浮点光层里同样逐段取偏振色）。</li>
+</ul>
+<div class="tip">
+  <span class="k">顺带</span>线偏振光源旁边会画一个偏振标记：<b>方向线</b>＝面内分量、<b>⊙</b>＝垂直纸面分量
+  （两者同时出现时按 cosθ / sinθ 分配长短），圆偏振画成<b>带旋向的圆弧箭头</b>，
+  非偏振光源不画。标记颜色就是该光源发出的光的偏振色 —— 开关打开后，光源标记色与光线颜色一致。
+</div>
+
+<div class="card pol" data-k="偏振片 polarizer 透光轴 漏光比 Malus">
+  <div class="h"><span class="nm">偏振片</span><span class="ic">⇥</span><span class="cat">偏振</span></div>
+  <p class="def">只让透光轴方向的分量通过，正交方向被吸收。透过率按 <b>Malus 定律 cos²θ</b> 变化（θ 是入射偏振与透光轴的夹角）。自然光通过理想偏振片后功率严格减半，且变成完全线偏振。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>透光轴(°)</td><td>0</td><td>绕自身法线转：<b>0°＝沿板长</b>（在 2D 里透过面内偏振 / p），<b>90°＝沿纵深</b>（透过垂直纸面的偏振 / s）。</td></tr>
+      <tr><td>漏光比</td><td>0.0001</td><td>正交方向的残留透过率。0＝理想偏振片（正交双片完全消光）；真实膜片约 1e-4–1e-2。设成 0.01 就能看到正交双片之间还漏一点光。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条线 + 斜杠栅格纹理（栅格就是"刻线"的示意）。</span>
+    <span class="d3">扫掠成一块薄平面，偏振按真实三维轴向算，与 2D 一致 —— 面外的光也能正确被拦。</span>
+  </div>
+</div>
+
+<div class="card pol" data-k="波片 waveplate 半波片 四分之一 相位差 快轴">
+  <div class="h"><span class="nm">波片</span><span class="ic">⇄</span><span class="cat">偏振</span></div>
+  <p class="def">双折射晶片：给快轴与慢轴两个分量之间加一个相位差，于是能在<b>不损失功率</b>的情况下改变偏振态。这是"旋转偏振方向"的正规做法。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>相位差(°)</td><td>180</td><td><b>180＝半波片</b>：线偏振绕快轴镜像（偏振角 θ → −θ，相对快轴），圆偏振手性翻转。<b>90＝四分之一波片</b>：线偏振（45° 入射）变圆偏振，圆偏振变线偏振。其他值按同一公式连续过渡。</td></tr>
+      <tr><td>快轴(°)</td><td>0</td><td>0°＝沿板长，90°＝沿纵深。半波片把偏振方向"翻"到快轴的镜像位置 —— 快轴取 45°、入射 0° 偏振，出射就是 90°，这就是最常用的"偏振旋转 90°"配置。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条线 + 双线纹理。</span>
+    <span class="d3">扫掠成薄平面，偏振计算与 2D 一致。</span>
+  </div>
+</div>
+
+<div class="card oth" data-k="探测器 detector 检偏 读数 功率 DoP">
+  <div class="h"><span class="nm">探测器</span><span class="ic">⊟</span><span class="cat">其他</span></div>
+  <p class="def"><b>不挡光</b>：光线打到它以后原样继续走，它只记录「打到了什么」。相当于在光路里插一块可以读数的接收屏。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>装检偏器</td><td>关</td><td>开：探测器前面插一片理想偏振片，只统计透光轴方向通过来的功率（Malus）。扫一遍检偏轴、看透过功率的极大极小，就能测出偏振态。</td></tr>
+      <tr><td>检偏轴(°)</td><td>0</td><td>0° 沿板长、90° 沿纵深。</td></tr>
+    </tbody>
+  </table>
+  <h4>读数含义（选中探测器时显示在右侧属性面板）</h4>
+  <table>
+    <thead><tr><th>读数</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td>命中光线</td><td>打到这块屏上的光线条数。</td></tr>
+      <tr><td>总功率 P</td><td>所有命中光线的功率之和（相对值，光源亮度为 1 时即"占比"）。</td></tr>
+      <tr><td>F⊥（s）/ F∥（p）</td><td>垂直纸面 / 平行纸面的两个功率分量。</td></tr>
+      <tr><td>偏振度 DoP</td><td>0＝完全不偏振（自然光），1＝完全偏振。部分偏振介于两者之间。</td></tr>
+      <tr><td>偏振方位</td><td>线偏振方向：0° 在纸面内、90° 垂直纸面。</td></tr>
+      <tr><td>椭圆率</td><td>只在有圆偏振成分时显示；&gt;0 右旋，&lt;0 左旋，±45° 是纯圆偏振。</td></tr>
+      <tr><td>透过检偏器</td><td>装了检偏器才有：通过检偏轴之后的功率。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条线（绿色点线），选中后画布上还会浮出 <b>P / F⊥ / F∥</b> 的即时读数。</span>
+    <span class="d3">扫掠成一块矩形接收面；面板读数同样有效，但 3D 画布上不浮现读数。</span>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="blocker"><span class="num">11</span>阻挡</h2>
+
+<div class="card blk" data-k="遮挡块 blocker 吸收">
+  <div class="h"><span class="nm">遮挡块</span><span class="ic">▮</span><span class="cat">阻挡</span></div>
+  <p class="def">一条完全不透光的线，光打到即被吸收（终止）。用来做挡板、刀口、狭缝的一侧。</p>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条粗线（3 px）。</span>
+    <span class="d3">沿纵深挤出一面墙，纵深范围约等于口径长度。</span>
+  </div>
+</div>
+
+<div class="card blk" data-k="圆形遮挡 circleBlocker 吸收 圆盘">
+  <div class="h"><span class="nm">圆形遮挡</span><span class="ic">●</span><span class="cat">阻挡</span></div>
+  <p class="def">圆形不透光体（挡光球 / 圆盘）。半径可拖。</p>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">实心圆。</span>
+    <span class="d3">回转成球体。</span>
+  </div>
+</div>
+
+<div class="card blk" data-k="光阑 aperture 缝隙 缝宽">
+  <div class="h"><span class="nm">光阑</span><span class="ic">⊓</span><span class="cat">阻挡</span></div>
+  <p class="def">中间开一条缝、两边挡光的板。用来限制光束口径、做共轭面、模拟显微镜的孔径光阑。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>缝隙占比</td><td>0.4</td><td>缝宽 / 总口径。<b>缝居中</b>。0＝完全挡死；1＝完全开放。调小就是收小光圈，能减少杂光同时提高（几何光学下的）成像对比。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条线，中间断开一段表示缝。</span>
+    <span class="d3">挤出一面带缝的墙（缝贯穿纵深）。</span>
+  </div>
+</div>
+
+<div class="card blk" data-k="衍射光栅 grating 分光 级次 刻线密度">
+  <div class="h"><span class="nm">衍射光栅</span><span class="ic">⫴</span><span class="cat">阻挡</span></div>
+  <p class="def">多缝衍射元件：一束光进去，分出 0 级（直行）与 ±1、±2… 各级，<b>波长不同分出的角度不同</b> —— 这就是光谱仪分光的原理。需配合「按波长着色」或不同波长的光源才能看出彩色展开。</p>
+  <table class="mono">
+    <thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>刻线密度(线/mm)</td><td>1000</td><td>光栅常数 d = 10⁶/密度（nm）。d·sinθ = mλ 决定各级方向：密度越大分得越开；密度太大时高级次消失（sinθ&gt;1 不存在）。</td></tr>
+      <tr><td>缝宽比</td><td>0.5</td><td>单缝宽度 / d，决定各级强度的包络：0.5 时偶数级缺级；越小中央级越宽越亮、高级次越弱。</td></tr>
+      <tr><td>反射式</td><td>关</td><td>关＝透射光栅（光穿过去分光）；开＝反射光栅（光反射回来分光，镜面镀光栅）。</td></tr>
+      <tr><td>自定义强度 / 强度[m=0,±1…]</td><td>关 / 1,0.5,0.5</td><td>开：不用物理公式，直接给各级相对强度，顺序 <b>0、+1、−1、+2、−2…</b>。</td></tr>
+    </tbody>
+  </table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条线 + 虚线刻度。所有级次都在纸面内展开（最适合看分光）。</span>
+    <span class="d3">挤成一块薄平面；衍射方向在入射面内计算。</span>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="other"><span class="num">12</span>其他（装饰与标注）</h2>
+<p>以下元件<b>不参与光学计算</b>（<code>passive</code>），只用来在图上做标注、量尺寸、写说明，导出 PNG 时特别有用。</p>
+
+<div class="card oth" data-k="标尺 ruler 刻度 尺寸">
+  <div class="h"><span class="nm">标尺</span><span class="ic">| |</span><span class="cat">其他</span></div>
+  <p class="def">带刻度的直尺。p1 是零点，p2 定方向与长度。</p>
+  <table class="mono"><thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+  <tbody>
+    <tr><td>刻度间距(px)</td><td>10</td><td>相邻细刻度的场景单位距离；大刻度自动加粗。</td></tr>
+    <tr><td>显示刻度数字</td><td>开</td><td>是否在刻度旁标数字。</td></tr>
+  </tbody></table>
+</div>
+
+<div class="card oth" data-k="量角器 protractor 角度 刻度">
+  <div class="h"><span class="nm">量角器</span><span class="ic">◜</span><span class="cat">其他</span></div>
+  <p class="def">整圈量角器。p1 是圆心，p2 指向 <b>0° 方向</b>，半径＝|p2−p1|（两个手柄都可拖，p2 同时决定零点朝向）。角度从 p1→p2 方向起算、<b>沿屏幕顺时针递增（0–360°）</b>，与原版一致。</p>
+  <table class="mono"><thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+  <tbody>
+    <tr><td>刻度间隔(°)</td><td>1</td><td>细刻度间隔；大刻度按 10 倍间隔加粗。</td></tr>
+    <tr><td>显示度数</td><td>开</td><td>是否标数字。</td></tr>
+  </tbody></table>
+</div>
+
+<div class="card oth" data-k="文本 text label 标注 字体">
+  <div class="h"><span class="nm">文本</span><span class="ic">A</span><span class="cat">其他 · 更多</span></div>
+  <p class="def">图上文字。点一下放置，之后可拖、可旋转。</p>
+  <table class="mono"><thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+  <tbody>
+    <tr><td>文本</td><td>—</td><td>显示内容，支持多行。</td></tr>
+    <tr><td>字号 / 字体 / 字重倾斜 / 对齐 / 小型大写 / 旋转</td><td>—</td><td>与常见文字工具一致；字体分无衬线 / 衬线 / 等宽 / 手写。</td></tr>
+  </tbody></table>
+</div>
+
+<div class="card oth" data-k="箭头 lineArrow 标注 尺寸线">
+  <div class="h"><span class="nm">箭头</span><span class="ic">→</span><span class="cat">其他 · 更多</span></div>
+  <p class="def">带箭头的线段，用来画光轴、标注方向或尺寸线。</p>
+  <table class="mono"><thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+  <tbody>
+    <tr><td>前端箭头 / 后端箭头</td><td>前开 / 后关</td><td>两端是否带箭头（双箭头适合画尺寸线）。</td></tr>
+    <tr><td>箭头大小</td><td>—</td><td>箭头长度。</td></tr>
+  </tbody></table>
+</div>
+
+<div class="card oth" data-k="画笔 drawing 手绘 标注">
+  <div class="h"><span class="nm">画笔</span><span class="ic">✎</span><span class="cat">其他 · 更多</span></div>
+  <p class="def">按住左键自由手绘折线，抬笔即完成一笔。用于圈重点、画示意。</p>
+  <table class="mono"><thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+  <tbody><tr><td>线宽</td><td>2</td><td>笔画粗细（屏幕像素）。</td></tr></tbody></table>
+</div>
+
+<div class="card oth" data-k="自定义曲面 customSurface 示意 装饰">
+  <div class="h"><span class="nm">自定义曲面</span><span class="ic">∿</span><span class="cat">其他 · 更多</span></div>
+  <p class="def">三段式放置的一条曲线轮廓，<b>纯示意</b>：不反射、不折射、不挡光。用来画"这里将来要放一片非球面"之类的草图。</p>
+  <table class="mono"><thead><tr><th>参数</th><th>默认</th><th>影响</th></tr></thead>
+  <tbody><tr><td>曲率</td><td>40</td><td>拱高（派生量），拖空心圆同步。</td></tr></tbody></table>
+  <div class="vr"><span class="t">2D / 3D</span>
+    <span class="d2">一条曲线。</span>
+    <span class="d3">回转成旋转曲面（仅视觉）。</span>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="d2d3d"><span class="num">13</span>2D 与 3D 的差异</h2>
+
+<p><b>同一份场景、同一个引擎</b>。2D 是三维空间里的 z=0 平面（那张竖直平面）的截面；3D 只是换了一个相机去看它。
+但「看到什么」和「算什么」在两边的差别很大，用之前必须清楚四件事。</p>
+
+<h3>13.1 能看 / 不能看</h3>
+<table>
+  <thead><tr><th>功能</th><th>2D</th><th>3D</th></tr></thead>
+  <tbody>
+    <tr><td>光路</td><td>完整，含亮度透明度</td><td>完整（折线），亮度用固定透明度，<b>不体现功率衰减</b></td></tr>
+    <tr><td>四种视图模式（延长线 / 像点 / 观察者）</td><td>有</td><td><b>没有</b>（控件置灰），3D 只画光线折线</td></tr>
+    <tr><td>正确亮度 / 颜色叠加 / 强度伪彩</td><td>有</td><td><b>没有</b></td></tr>
+    <tr><td>偏振着色（红→紫→蓝）</td><td>有，逐段上色</td><td><b>有</b>，同样逐段上色（3D 的偏振运算与 2D 共用一套）</td></tr>
+    <tr><td>元件的立体形状</td><td>只有剖面</td><td>有（回转面 / 挤出体）</td></tr>
+    <tr><td>纵深方向（离开纸面）的行为</td><td><b>看不到</b></td><td>看得到，且参与计算</td></tr>
+    <tr><td>拖动元件本体</td><td>可以</td><td><b>不可以</b>（只能点选 / 框选 / 改面板）</td></tr>
+    <tr><td>编辑参数</td><td>可以</td><td>可以（右侧面板，含 3D 纵深 / 姿态）</td></tr>
+    <tr><td>探测器读数</td><td>面板 + 画布浮标</td><td>面板（画布上不浮现）</td></tr>
+  </tbody>
+</table>
+
+<h3>13.2 立体形状是按两类规则生成的</h3>
+<table>
+  <thead><tr><th>规则</th><th>适用元件</th><th>3D 里长什么样</th></tr></thead>
+  <tbody>
+    <tr><td><b>绕自身对称轴回转</b></td><td>抛物面镜、圆弧镜、曲线镜、自定义镜 y=f(x)、参数镜、自定义曲面、圆形玻璃、圆形遮挡、<b>球面透镜</b></td><td>2D 轮廓当母线转一圈：抛物面镜→旋转抛物面（焦点是一个点），圆弧镜→球面，圆形玻璃→球，球面透镜→双球面透镜。</td></tr>
+    <tr><td><b>沿面外法向挤出（扫掠）</b></td><td>平面镜、理想镜、理想透镜、分束镜、平面玻璃、玻璃块、自定义玻璃、参数玻璃、遮挡块、光阑、衍射光栅、凹面光栅、偏振片、波片、探测器、正交百叶、单层百叶</td><td>2D 轮廓当截面往纵深拉出一段：平面镜→一块竖立的矩形镜，玻璃块→棱柱，百叶→一块厚板。</td></tr>
+    <tr><td><b>几何挤出、物理走 3D 原生公式</b></td><td>理想透镜、理想镜</td><td>看着是薄片，但两个方向都正确聚焦 —— 不会出现「只有剖面内聚焦」的假象。</td></tr>
+  </tbody>
+</table>
+<p class="small">挤出体的<b>纵深范围</b>约等于元件自身口径（两端点长度 / 半径 / 顶点包围盒）。超出这个范围的光线不会被它接住 —— 画出来的面就是参与计算的面，两者共用一个尺寸。</p>
+
+<h3>13.3 光源：3D 里是「光锥 / 整球」而不是「光扇」</h3>
+<p>2D 里的光源本质是一把平面光扇。3D 里如果还只发一把扇，纵深方向就一片空白，看不出三维效果。所以默认（「3D 光源」开关打开）：</p>
+<table>
+  <thead><tr><th>光源</th><th>2D</th><th>3D（开关开）</th><th>3D（开关关）</th></tr></thead>
+  <tbody>
+    <tr><td>点光源</td><td>一圈光线（平面）</td><td>向整个空间均匀发射的<b>球面光</b>（按立体角均匀）</td><td>与 2D 相同的平面扇</td></tr>
+    <tr><td>角度光源</td><td>一个扇形，张角＝<b>上下张角</b></td><td><b>椭圆锥</b>：元件平面内的半张角＝上下张角/2（与 2D 扇面一致），纵深方向的半张角＝左右张角/2；两者相等才是正圆锥，左右张角填 0 则是平光片</td><td>与 2D 相同的平面扇</td></tr>
+    <tr><td>光束</td><td>一排平行光线</td><td>发散角 = 0 时口径扩展成<b>方柱</b>（每边最多 80 条）；发散角 &gt; 0 时不生效，仍是平面光扇</td><td>与 2D 相同</td></tr>
+    <tr><td>单光线</td><td>一条线</td><td>同一条 3D 直线（不受开关影响）</td><td>—</td></tr>
+  </tbody>
+</table>
+<div class="warn">
+  <span class="k">不要指望一一对应</span>光锥打开后，2D 里那把扇<b>不是</b> 3D 光线的子集 —— 3D 的光线方向是按立体角重新采样的。
+  「2D 是 3D 的侧视」说的是<b>几何</b>（元件形状、位置），不是<b>光线逐条对应</b>。要逐点对照，把「3D 光源」关掉。
+</div>
+
+<h3>13.4 偏振在 3D 里准不准</h3>
+<table>
+  <thead><tr><th>元件</th><th>3D 偏振</th></tr></thead>
+  <tbody>
+    <tr><td>偏振片、波片、探测器（检偏）</td><td><b>准</b>，直接复用 2D 的偏振运算，按真实三维轴向投影。</td></tr>
+    <tr><td>球面透镜、所有回转面折射</td><td><b>准</b>，走三维法线 + 菲涅耳。</td></tr>
+    <tr><td>玻璃块、自定义玻璃、参数玻璃（挤出类折射）</td><td><b>不精确</b>：3D 里这条路径是「在剖面内算 + 面外分量守恒」，偏振只跟着方向旋转参考系，<b>不做 s/p 分解</b>。需要精确偏振的折射请回 2D。</td></tr>
+    <tr><td>平面镜、曲面镜反射</td><td>准（金属镜的 rs=+1 / rp=−1 已包含几何镜像的符号）。</td></tr>
+  </tbody>
+</table>
+
+<h3>13.5 3D 里怎么操作</h3>
+<table>
+  <thead><tr><th>操作</th><th>效果</th></tr></thead>
+  <tbody>
+    <tr><td>右键拖</td><td>绕旋转中心转动。转盘式：世界竖直轴永远竖直，画面不会歪。</td></tr>
+    <tr><td>中键拖 / <kbd>空格</kbd>+左键 / <kbd>Alt</kbd>+左键</td><td>平移视图（不改朝向）。</td></tr>
+    <tr><td>滚轮</td><td>拉近 / 推远。</td></tr>
+    <tr><td>左键点选 / 空白拖框选 / <kbd>Shift</kbd> 叠加</td><td>选择元件；<b>选中的元件成为旋转中心</b>，屏幕上有红色小十字标记。</td></tr>
+    <tr><td>视角下拉：侧视 / 立体 / 俯视 / 自由</td><td>侧视时 3D 画面与 2D 画布逐点重合（用来确认两者是同一个场景）。</td></tr>
+  </tbody>
+</table>
+
+<h3>13.6 3D 纵深 / 姿态（属性面板）</h3>
+<p>选中元件后属性面板底部有一组 <b>3D 纵深 / 姿态</b>，2D / 3D 下都能改：</p>
+<table>
+  <thead><tr><th>参数</th><th>影响</th></tr></thead>
+  <tbody>
+    <tr><td>纵深 z</td><td>沿 2D 平面法向离开的距离，正负均可。0＝就贴在 2D 平面上。用它把多个元件排成前后错落的三维布局。</td></tr>
+    <tr><td>倾角 X°</td><td>绕元件水平轴旋转（抬头 / 低头），绕自身锚点。</td></tr>
+    <tr><td>倾角 Y°</td><td>绕元件竖轴旋转（左右转），绕自身锚点。</td></tr>
+    <tr><td>自转 °</td><td>绕元件自身法向自转，只改口径朝向。<b>回转体看不出变化</b>（它有旋转对称性）。</td></tr>
+  </tbody>
+</table>
+
+<h3>13.7 参考网格</h3>
+<p>2D 的网格是背景<b>参考线</b>，用来估尺寸；3D 的网格是<b>水平地面</b>（世界 y=0，张在 x 与纵深两个方向上）+ 一根贯穿的竖直轴。
+两者不是同一个东西，别拿 3D 的地面去对 2D 的网格。</p>
+
+<!-- ============================================================ -->
+<h2 id="units"><span class="num">14</span>坐标、单位、模型</h2>
+
+<h3>坐标与单位</h3>
+<ul>
+  <li>画布单位是「场景单位」，与像素 1:1（缩放 100% 时）。所有长度参数都用这个单位，<b>不指定物理单位</b> —— 焦点在 100 处就是 100 单位。</li>
+  <li><b>x 向右为正，y 向下为正</b>（屏幕坐标）。所以「上方」是 y 为负。</li>
+  <li>角度参数一律用<b>度</b>（°），只有公式里的三角函数要弧度（用 <code>deg()</code> 转）。</li>
+  <li>波长用 nm；Cauchy B 用 μm²；光栅刻线密度用 线/mm。</li>
+</ul>
+
+<h3>各元件的物理模型（一句话版）</h3>
+<table>
+  <thead><tr><th>环节</th><th>用的模型</th></tr></thead>
+  <tbody>
+    <tr><td>反射</td><td>镜面反射 r = u − 2(u·n)n；金属镜 rs=rp=1，介质镜按菲涅耳。</td></tr>
+    <tr><td>折射</td><td>Snell 向量式 + 菲涅耳 Rs/Rp；全内反射时 s、p 等量全反射。</td></tr>
+    <tr><td>色散</td><td>Cauchy：n(λ) = n + B/λ²，仅「按波长着色」时启用。</td></tr>
+    <tr><td>抛物面镜</td><td>f = L²/(16·|拱高|)，严格会聚（无球差）。</td></tr>
+    <tr><td>圆弧镜</td><td>R = L²/(8·|拱高|) + |拱高|/2，球面，有球差。</td></tr>
+    <tr><td>理想透镜 / 理想镜</td><td>薄透镜近轴公式：出射方向 = 入射 − r⊥·(u·a)/f。</td></tr>
+    <tr><td>球面透镜</td><td>真双球面 + Snell，有球差、有色差（配 Cauchy）。</td></tr>
+    <tr><td>分束镜</td><td>透射 T、反射 1−T，两束都保留偏振。</td></tr>
+    <tr><td>衍射光栅</td><td>d·sinθ = mλ 多级次 + 单缝包络 sinc²（或自定义强度）。</td></tr>
+    <tr><td>正交百叶</td><td>微通道光波导：轴向分量守恒、横向分量按撞壁奇偶翻转，亮度 ×0.96^k。偏振上每一族各按「镜面反射」处理（相对入射面镜像），所以两族都翻时偏振回到原态。</td></tr>
+    <tr><td>单层百叶</td><td>逐段镜面弹跳（与后表面/侧壁比距离），从入射面拐出即被挡回；每撞一次壁按平面镜算一次偏振（rs=+1、rp=−1，即相对入射面镜像），所以撞壁奇偶直接决定出来是 P 还是 S（方位 45° 时恰好互换，其他方位得到中间角）。</td></tr>
+    <tr><td>偏振</td><td>Stokes 四参量 + Mueller 矩阵（偏振片 / 波片 / 反射 / 折射）。</td></tr>
+    <tr><td>亮度</td><td>光源总功率按条数均分；每次反射 / 折射 / 衍射按物理系数衰减；衰减到<b>出射亮度的 1e-4 倍</b>以下的光线不再追。</td></tr>
+  </tbody>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="limits"><span class="num">15</span>已知局限</h2>
+<ul>
+  <li><b>几何光学</b>：不模拟干涉、相干叠加与真正的波动传播。光栅是"按公式给出各级次方向与强度"，不是解麦克斯韦方程；同一像点上的两束光不会互相干涉出条纹。</li>
+  <li><b>平面玻璃是无限界面</b>，没有厚度、没有第二个面。做平板请用两片。</li>
+  <li><b>强度/亮度是相对值</b>：单条光线的起点 = 总亮度 ÷ 条数，所以画面观感受射线密度影响；但<b>亮度截断是相对出射亮度的比例，与密度、光源亮度都无关</b>。要看"亮多少"必须开「正确亮度」并保持同一密度；绝对光通量没有标定。</li>
+  <li><b>3D 的挤出类折射</b>不做 s/p 偏振分解（见 13.4）；<b>3D 不画像点与观察者</b>，也不能拖动元件本体。</li>
+  <li><b>百叶是示意尺度</b>：真实器件的通道宽/板长比是 1% 量级，画出来是亚像素，所以 2D 梳齿、3D 条数都做了最小可视化处理（跟参数联动，但不是真实刻度）。内部折线也不画 —— 物理只保留净效果（出射方向与亮度）。</li>
+  <li><b>百叶镜面反射率 0.96 是估值</b>，有实测数据应替换。</li>
+  <li><b>单层百叶的方位角 ≠ 0 时</b>，部分反射会把光带出 2D 平面，此时侧视只是投影；精确截面要看 3D。</li>
+  <li><b>正交百叶的方位角既不是 0° 也不是 90° 时</b>（包括默认的 45°），面内光线撞壁后同样会被弹出面外，2D 里只剩投影；而且 0 次反射窗是<b>按相位取的最大值</b>（默认 ±8°），具体某一条光线在窗口边缘是 0 次还是 1 次，取决于它打在板上的位置。</li>
+  <li><b>3D 光锥的偏振</b>按<b>每条光线自身</b>的参考基定义：P 方向恒取「<b>纸面内且垂直于光线</b>」的方向
+    <code>(−k<sub>y</sub>, k<sub>x</sub>, 0)</code>，S 方向由 <code>d × e1</code> 给出（会带纵深分量）。
+    这样即使光线被斜百叶弹出纸面、或被 3D 光源发到纵深里，P / S 也不会互换语义、颜色与检偏结果保持一致。
+    但仍要注意：平面光扇里所有光线共面，语义与 2D 完全一致；打开「3D 光源」后各方向光线的参考基不同，
+    同一个「偏振角」<b>不是</b>一只全局统一的偏振片出来的效果。要看严格一致的线偏振，请把「3D 光源」关掉。</li>
+  <li><b>偏振着色是定性显示</b>：颜色只表达 <b>p / s 分光比</b>（红蓝按 sin² 比例混合），DoP 不足时整体往灰拉，
+    <b>不表达功率</b>。要读数值请看探测器读数，不要看颜色深浅。</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="faq"><span class="num">16</span>常见问题</h2>
+
+<h3>放了玻璃，光怎么没了？</h3>
+<p>先看「亮度截断」：玻璃表面每次折射/反射都会损失一部分功率，多次反射后低于截断值的光线就不再画了。把截断调低（滑块往 1e-7 方向）就能把弱光追回来——注意它是<b>相对出射亮度的比例</b>，把光源亮度调高不会让弱光多出来，只会整体变亮。
+其次检查光源方向是否真的打到了元件上（光束的方向垂直于你画的那条线，很容易画反）。</p>
+
+<h3>成像模式和光线模式，同一个场景看起来亮度不一样？</h3>
+<p>两种模式的射线密度是<b>分开保存</b>的（成像要密、光线要稀），单条亮度＝总功率÷条数，所以绝对亮度不同。切到「正确亮度」后画面总亮度就与密度无关了。</p>
+
+<h3>像点是散的、或者点不出来？</h3>
+<p>像点靠<b>相邻两条出射光线求交</b>得到，所以：① 提高成像模式的射线密度；② 光源张角别太小（张角太小所有光线几乎重合，交点不稳定）；③ 球面镜/球面透镜本来就有球差，边缘光线的交点会散开，这是真实物理，不是 bug。</p>
+
+<h3>偏振片转角度，为什么有的红光透得过、有的透不过？</h3>
+<p>先看前面那块百叶的<b>叶片方位</b>。</p>
+<p><b>方位 0° 或 90°</b>：叶片法线躺在纸面里，撞壁只翻面内分量、不改变偏振，检偏片转到正交就整束全灭、转过 90° 就整束全过 —— 这才是「用偏振片选 P 或 S」。</p>
+<p><b>方位不是 0°/90°（含默认的 45°）</b>：叶片是<b>斜的</b>，两个后果都是真物理 ——
+① 面内光线撞壁会被<b>弹出纸面</b>（2D 里看着像突然变成竖直光，因为面内只剩竖直分量，横向分量搬去了纵深）；
+② 每次镜面反射是<b>相对入射面做镜像</b>（p 不变、s 反号），斜墙把面内 P 翻到面外去；方位 45° 时恰好 P↔S 互换，于是撞壁奇数次的光变成 S、偶数次（含 0 次）仍是 P（其他方位角得到的是中间角）。
+同一个视场里两族同时存在，所以一片检偏器只能选过一族、另一族被挡，<b>不是 bug</b>。
+想看「干净地选 P 或 S」，把叶片方位设成 0°。</p>
+<p>另外两点容易误判：<b>① 检偏片要盖满整束光</b> —— 片子只是一条线段，没打到的光会从旁边绕过去，看起来像「没挡住」。
+<b>② 关掉「偏振着色」时所有光同色</b>，两族分不开；打开后红＝会过 0° 检偏、蓝＝会过 90° 检偏，颜色与实测透过率一一对应。</p>
+
+<h3>单层百叶改了「叶片方位」，2D 里什么都没变？</h3>
+<p>正常。叶片方位是绕板面法线转，把叶片从「沿板长一排」倒向「沿纵深一排」。侧视方向上看过去，叶片越来越稀疏、直到完全不挡光（90° 时等于透明）。<b>切 3D 才看得到叶片转向。</b></p>
+
+<h3>正交百叶的「百叶方位」改了，2D 画面上只有梳齿疏密变了？</h3>
+<p>方位角是<b>两族通道一起绕板面法线转</b>，它改的是两族在侧视里的<b>投影间距</b>（p/|cosψ| 与 p/|sinψ|），所以梳齿会一疏一密；转到 0° / 90° 时其中一族整族排进纵深，侧视里退化成一条虚线。另外方位角不是 0°/90° 时，面内光线撞壁会被<b>弹到面外</b>，2D 看到的只是投影 —— 想看真实出射方向要切 3D。</p>
+
+<h3>正交百叶的方位角为什么默认 45°？</h3>
+<p>45° 时方口是以<b>对角线</b>对着板长方向的：光沿对角线能走过比 p 更长的横向距离才撞壁，所以 0 次反射的直穿窗放宽到 √2 倍（默认参数从 ±5.7° 变成 ±8°）。代价是一旦超过这个窗口，两族管壁同时在挡，撞壁次数是两族之和，衰减比 0° 更快。</p>
+<p><b>要演示「板后镜像实像」建议先把方位设回 0°。</b>原因：方位不在 0°/90° 时，管壁是斜的，面内光线撞壁会被导向纵深 —— 这是真物理，但 2D 只画投影，于是本该汇聚到像点的那部分光有一部分散到面外去了，画面上像会明显变暗、还多出一片散射。方位 0° 时两族各管一个方向，面内光线撞壁只翻面内分量，像点干净锐利。</p>
+
+<h3>探测器读数一直是 0？</h3>
+<p>检查光是否真的经过探测器所在的线段（探测器只是一条线段，不是整张纸）。另外 3D 下的读数走的是同一套统计，如果显示 0，通常是光线根本没打到它。</p>
+
+<h3>3D 里为什么看不到像点和延长线？</h3>
+<p>这两个功能是 2D 专属（依赖平面内的光线配对）。3D 只画光线折线，所以「视图模式」在 3D 下会置灰。</p>
+
+<h3>为什么 3D 的侧视和 2D 不完全一样？</h3>
+<p>选「侧视」时相机在正前方，几何上应与 2D 逐点重合。差异通常来自：3D 开了「3D 光源」（变成锥/球，光线方向重新采样）；或者元件设了纵深 z / 倾角（那它就不在 2D 平面上了）。</p>
+
+<h3>开了偏振着色，整屏灰白 / 整屏纯红？</h3>
+<p><b>灰白</b>＝这条光还是自然光（DoP = 0，没有方位角可上色）：检查光源的「偏振」是否还是「未偏振」，或它还没经过任何偏振片。
+<b>整屏纯红</b>＝偏振方向全部落在面内（P）：常见于光刚过一片「透光轴 0°」的偏振片。
+纯红/纯蓝在密度大时会铺成一片实色，把「射线密度」调低一点就能看清每一根。</p>
+
+<h3>为什么开了偏振着色，颜色和「按波长着色」不能同时用？</h3>
+<p>因为一套颜色只能有一种语义：要么表示波长、要么表示偏振方向。开一个会自动关掉另一个，
+这是有意的取舍，不是 bug。需要看波长时关掉偏振着色即可。</p>
+
+<footer>
+  Ray 光线追踪模拟器 · 使用说明 · 对应版本 v7（偏振层）<br>
+  引擎与界面为纯前端实现，无外部依赖；场景可导出 JSON 存档，图片可导出 PNG，本说明可直接打印成 PDF。
+</footer>
+
+</main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var root = document.documentElement;
+
+  // 主题跟随 index.html 的偏好；没有就深色
+  try {
+    var saved = localStorage.getItem('ray-manual-theme');
+    if (saved) root.setAttribute('data-theme', saved);
+  } catch (e) {}
+  var btn = document.getElementById('themeBtn');
+  function syncBtn() {
+    btn.textContent = root.getAttribute('data-theme') === 'light' ? '深色' : '浅色';
+  }
+  syncBtn();
+  btn.addEventListener('click', function () {
+    var next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+    root.setAttribute('data-theme', next);
+    try { localStorage.setItem('ray-manual-theme', next); } catch (e) {}
+    syncBtn();
+  });
+
+  document.getElementById('printBtn').addEventListener('click', function () { window.print(); });
+
+  // 搜索：过滤元件卡片与表格行，其余段落若不含关键词也隐藏
+  var q = document.getElementById('q');
+  var main = document.querySelector('main');
+  var cards = Array.prototype.slice.call(main.querySelectorAll('.card'));
+  var blocks = Array.prototype.slice.call(main.querySelectorAll('h2, h3, table, p, ul, ol, .note, .warn, .tip'));
+  var timer = null;
+
+  function clearFilter() {
+    cards.forEach(function (c) { c.classList.remove('hidden'); });
+    blocks.forEach(function (b) { b.classList.remove('hidden'); });
+  }
+
+  function applyFilter() {
+    var k = (q.value || '').trim().toLowerCase();
+    if (!k) { clearFilter(); return; }
+    clearFilter();
+    // 卡片：命中则只留命中卡片（同分类里其它卡片隐藏）
+    var anyCard = false;
+    cards.forEach(function (c) {
+      var hit = (c.textContent + ' ' + (c.getAttribute('data-k') || '')).toLowerCase().indexOf(k) >= 0;
+      if (hit) anyCard = true; else c.classList.add('hidden');
+    });
+    if (!anyCard) {
+      // 没有卡片命中：退回"标题 + 表格行"过滤
+      blocks.forEach(function (b) {
+        var hit = b.textContent.toLowerCase().indexOf(k) >= 0;
+        if (!hit) b.classList.add('hidden');
+      });
+    }
+  }
+
+  q.addEventListener('input', function () {
+    clearTimeout(timer);
+    timer = setTimeout(applyFilter, 120);
+  });
+  q.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { q.value = ''; clearFilter(); }
+  });
+
+  // 目录高亮
+  var links = Array.prototype.slice.call(document.querySelectorAll('nav a'));
+  var targets = links.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (ents) {
+      ents.forEach(function (en) {
+        if (!en.isIntersecting) return;
+        var id = '#' + en.target.id;
+        links.forEach(function (a) {
+          var on = a.getAttribute('href') === id;
+          a.style.background = on ? 'var(--panel2)' : '';
+          a.style.color = on ? 'var(--accent)' : '';
+        });
+      });
+    }, { rootMargin: '-70px 0px -75% 0px' });
+    targets.forEach(function (t) { io.observe(t); });
+  }
+})();
+</script>
+</body>
+</html>

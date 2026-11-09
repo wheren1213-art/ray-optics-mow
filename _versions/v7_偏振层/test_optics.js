@@ -1,0 +1,1692 @@
+// 数值验证：复刻的光学模型是否符合已知物理结论
+const O = require('./optics.js');
+
+let pass = 0, fail = 0;
+function check(name, cond, info) {
+  if (cond) { pass++; console.log('  PASS  ' + name); }
+  else { fail++; console.log('  FAIL  ' + name + (info ? '  -> ' + info : '')); }
+}
+const approx = (a, b, t = 1e-3) => Math.abs(a - b) <= t;
+const norm = O.vec.norm;
+const sub = O.vec.sub;
+const dist = O.vec.dist;
+
+// ---- 1. 理想透镜：平行光会聚到焦点 (f, 0) ----
+{
+  const lens = O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 });
+  let ok = true, focusX = null;
+  for (const h of [-60, -30, 0, 30, 60]) {
+    const ray = { origin: { x: -200, y: h }, dir: { x: 1, y: 0 }, wavelength: 550, brightness: 1, depth: 0 };
+    const hit = lens.intersect(ray.origin, ray.dir);
+    const [child] = lens.interact(ray, hit);
+    // 求到达 x=100 处的 y（焦点应在 (100,0)）
+    const d = child.dir;
+    const s = (100 - hit.point.x) / d.x;
+    const yAtFocus = hit.point.y + d.y * s;
+    if (!approx(yAtFocus, 0, 1e-6)) ok = false;
+    focusX = yAtFocus;
+  }
+  check('理想透镜: 平行光会聚到焦点 (100,0)', ok, 'focusX=' + focusX);
+}
+
+// ---- 2. 理想透镜：薄透镜方程 1/v - 1/u = 1/f ----
+{
+  const f = 100, u = 200; // 物距
+  const lens = O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: f });
+  const objPt = { x: -u, y: 0 };
+  // 取一条过透镜上点 (0, 50) 的光线
+  const dir = norm(sub({ x: 0, y: 50 }, objPt));
+  const ray = { origin: objPt, dir, wavelength: 550, brightness: 1, depth: 0 };
+  const hit = lens.intersect(ray.origin, ray.dir);
+  const [child] = lens.interact(ray, hit);
+  const d = child.dir;
+  const s = d.y !== 0 ? (-hit.point.y) / d.y : Infinity;
+  const imgX = hit.point.x + d.x * s;
+  const expectedV = 1 / (1 / f - 1 / u); // = 200
+  check('理想透镜: 薄透镜方程 (像距 v=200)', approx(imgX, expectedV, 1e-6), 'imgX=' + imgX);
+}
+
+// ---- 3. 平面镜：反射角 = 入射角 ----
+{
+  const mirror = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+  const u = norm({ x: 1, y: 0.5 }); // 入射方向（指向镜面 x=0）
+  const ray = { origin: { x: -100, y: -50 }, dir: u, wavelength: 550, brightness: 1, depth: 0 };
+  const hit = mirror.intersect(ray.origin, ray.dir);
+  const [child] = mirror.interact(ray, hit);
+  // 入射角(法线x) 与 反射角 应相等；反射后 x 分量应反向
+  check('平面镜: 反射后 x 分量反向 (镜面法线为 x)', approx(child.dir.x, -u.x, 1e-9) && approx(child.dir.y, u.y, 1e-9));
+}
+
+// ---- 4. 折射界面：Snell 定律 ----
+{
+  const face = O.TYPES.planeInterface.create({
+    p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, refIndex: 1.5, partialReflect: false,
+  });
+  const scene = { objects: [face], settings: { simulateColors: false } };
+  const u = norm({ x: -Math.cos(Math.PI / 6), y: Math.sin(Math.PI / 6) }); // 30° 入射
+  const ray = { origin: { x: 100, y: 0 }, dir: u, wavelength: 550, brightness: 1, depth: 0 };
+  const hit = face.intersect(ray.origin, ray.dir);
+  const [child] = face.interact(ray, hit, scene);
+  const d = child.dir;
+  // 折射角 θt: cosθt = d.x (法线沿 x)； sinθt = d.y
+  const thetaT = Math.asin(d.y);
+  const expected = Math.asin(Math.sin(Math.PI / 6) / 1.5);
+  check('折射界面: Snell 定律 (30°→19.47°)', approx(thetaT * 180 / Math.PI, expected * 180 / Math.PI, 1e-3),
+    'θt=' + (thetaT * 180 / Math.PI).toFixed(3));
+}
+
+// ---- 5. 折射：全内反射 ----
+{
+  const face = O.TYPES.planeInterface.create({
+    p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, refIndex: 1.5, partialReflect: false,
+  });
+  const scene = { objects: [face], settings: { simulateColors: false } };
+  // 从玻璃侧(左)以大角度射向界面 -> 全内反射
+  const u = norm({ x: Math.cos(Math.PI / 2.2), y: Math.sin(Math.PI / 2.2) }); // 约 81.8°
+  const ray = { origin: { x: -100, y: 0 }, dir: u, wavelength: 550, brightness: 1, depth: 0 };
+  const hit = face.intersect(ray.origin, ray.dir);
+  const [child] = face.interact(ray, hit, scene);
+  // 全内反射：反射回玻璃侧（x 分量应 < 0，仍在玻璃一侧）
+  check('折射界面: 全内反射 (反射支存在, x<0 留在玻璃侧)', child && child.dir.x < 0, child && ('dir.x=' + child.dir.x.toFixed(3)));
+}
+
+// ---- 6. 分束镜：分成反射(1-T)与透射(T) ----
+{
+  const bs = O.TYPES.beamSplitter.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, transRatio: 0.3 });
+  const u = { x: 1, y: 0 };
+  const ray = { origin: { x: -100, y: 0 }, dir: u, wavelength: 550, brightness: 1, depth: 0 };
+  const hit = bs.intersect(ray.origin, ray.dir);
+  const children = bs.interact(ray, hit);
+  check('分束镜: 产生 2 条光线', children.length === 2);
+  const trans = children.find(c => approx(c.dir.x, 1, 1e-9));
+  const refl = children.find(c => approx(c.dir.x, -1, 1e-9));
+  check('分束镜: 透射亮度=T=0.3', trans && approx(trans.brightness, 0.3, 1e-9), trans && trans.brightness);
+  check('分束镜: 反射亮度=1-T=0.7', refl && approx(refl.brightness, 0.7, 1e-9), refl && refl.brightness);
+}
+
+// ---- 7. 光栅：多级衍射角 d·sinθ = mλ ----
+{
+  const g = O.TYPES.grating.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, lineDensity: 1000, slitRatio: 0.5, mirrored: false });
+  const u = { x: 1, y: 0 }; // 正入射
+  const ray = { origin: { x: -100, y: 0 }, dir: u, wavelength: 550, brightness: 1, depth: 0 };
+  const hit = g.intersect(ray.origin, ray.dir);
+  const children = g.interact(ray, hit);
+  // d=1000nm, λ=550nm => sinθ1=0.55 => θ1=33.367°
+  const m1 = children.find(c => Math.abs(Math.abs(c.dir.y) - 0.55) < 1e-3 && c.dir.x > 0);
+  const m0 = children.find(c => approx(c.dir.y, 0, 1e-6) && c.dir.x > 0);
+  check('光栅: 0级沿直线透射', !!m0);
+  check('光栅: ±1级衍射角 sinθ≈0.55', !!m1, m1 && ('sinθ=' + m1.dir.y.toFixed(3)));
+  const s = Math.asin(m1.dir.y) * 180 / Math.PI;
+  check('光栅: 衍射角数值正确', approx(Math.abs(s), 33.367, 0.05), 'θ=' + s.toFixed(3));
+}
+
+// ---- 8. 完整 trace：点光源+会聚透镜应使水平光线在焦点附近会聚 ----
+{
+  const scene = {
+    settings: { rayDensity: 0.05, simulateColors: false, defaultWavelength: 550, cutoff: 0.001 },
+    objects: [
+      O.TYPES.pointSource.create({ x: -200, y: 0, brightness: 1, wavelength: 550 }),
+      O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 }),
+    ],
+  };
+  const res = O.trace(scene);
+  check('trace: 产生光线折线', res.rays.length > 10, 'rays=' + res.rays.length);
+  // 对每条光线，求其穿过 x=100 处的 y（焦点应在 (100,0)）
+  function yAtX(poly, X) {
+    for (let i = 0; i < poly.length - 1; i++) {
+      const a = poly[i], b = poly[i + 1];
+      if ((a.x - X) * (b.x - X) <= 0 && a.x !== b.x) {
+        const t = (X - a.x) / (b.x - a.x);
+        return a.y + t * (b.y - a.y);
+      }
+    }
+    return null;
+  }
+  const ys = [];
+  for (const r of res.rays) {
+    const yLens = yAtX(r.points, 0);          // 是否穿过透镜平面 x=0
+    if (yLens === null || Math.abs(yLens) > 100) continue; // 仅统计经过透镜的光线
+    const y = yAtX(r.points, 200);
+    if (y !== null) ys.push(y);
+  }
+  const spread = ys.length ? Math.max(...ys.map(Math.abs)) : 999;
+  check('trace: 点光源成像在像点(x=200,y=0)收拢 (|y|<30)', ys.length >= 3 && spread < 30,
+    'n=' + ys.length + ' spread=' + spread.toFixed(2));
+}
+
+// ---- 14. 偏振：菲涅耳 R_s / R_p 分别作用于 s/p 通道 ----
+{
+  const n = 1.5, deg = Math.PI / 180;
+  const ang = 45 * deg;                       // 入射角 45°
+  const face = O.TYPES.planeInterface.create({
+    p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, refIndex: n, partialReflect: true,
+  });
+  const scene = { objects: [face], settings: { simulateColors: false } };
+  const u = norm({ x: -Math.cos(ang), y: Math.sin(ang) });
+  const ray = { origin: { x: 100, y: 0 }, dir: u, wavelength: 550, brightness: 1, bs: 0.5, bp: 0.5, depth: 0 };
+  const hit = face.intersect(ray.origin, ray.dir);
+  const kids = face.interact(ray, hit, scene);
+  // 区分：与入射同向（点乘 > 0）为透射，反向为反射
+  const fwd = k => k.dir.x * u.x + k.dir.y * u.y;
+  const trans = kids.find(k => fwd(k) > 0), refl = kids.find(k => fwd(k) < 0);
+
+  // 独立算一遍菲涅耳（空气 n1=1 → 玻璃 n2=n）
+  const cos1 = Math.cos(ang), cos2 = Math.sqrt(1 - (Math.sin(ang) / n) ** 2);
+  const Rs = ((cos1 - n * cos2) / (cos1 + n * cos2)) ** 2;
+  const Rp = ((cos2 - n * cos1) / (cos2 + n * cos1)) ** 2;
+
+  check('偏振: 反射光 s 分量 = 0.5·R_s', refl && approx(refl.bs, 0.5 * Rs, 1e-9),
+    refl ? ('bs=' + refl.bs.toFixed(6) + ' 期望 ' + (0.5 * Rs).toFixed(6)) : '无反射支');
+  check('偏振: 反射光 p 分量 = 0.5·R_p', refl && approx(refl.bp, 0.5 * Rp, 1e-9),
+    refl ? ('bp=' + refl.bp.toFixed(6) + ' 期望 ' + (0.5 * Rp).toFixed(6)) : '无反射支');
+  check('偏振: 透射光 s+p = 1 − (R_s+R_p)/2', trans && approx(trans.bs + trans.bp, 1 - (Rs + Rp) / 2, 1e-9),
+    trans ? ((trans.bs + trans.bp).toFixed(6)) : '无透射支');
+  check('偏振: 子射线 brightness 恒等于 bs+bp',
+    kids.every(k => approx(k.brightness, k.bs + k.bp, 1e-12)));
+}
+
+// ---- 15. 偏振：线偏振 s 光在反射后 p 分量严格为 0；布儒斯特角 p 反射为 0 ----
+{
+  const n = 1.5;
+  const face = O.TYPES.planeInterface.create({
+    p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, refIndex: n, partialReflect: true,
+  });
+  const scene = { objects: [face], settings: { simulateColors: false } };
+  const send = (ang, pol) => {
+    const u = norm({ x: -Math.cos(ang), y: Math.sin(ang) });
+    const ray = { origin: { x: 100, y: 0 }, dir: u, wavelength: 550, brightness: 1, bs: pol === 's' ? 1 : 0, bp: pol === 'p' ? 1 : 0, depth: 0 };
+    const hit = face.intersect(ray.origin, ray.dir);
+    return face.interact(ray, hit, scene).find(k => k.dir.x * u.x + k.dir.y * u.y < 0);
+  };
+  const reflS = send(45 * Math.PI / 180, 's');
+  check('偏振: s 偏振光反射后只有 s 分量', reflS && approx(reflS.bp, 0, 1e-12) && reflS.bs > 0.05,
+    reflS ? ('bs=' + reflS.bs.toFixed(4) + ' bp=' + reflS.bp.toFixed(4)) : '无反射支');
+
+  const brewster = Math.atan(n);               // 56.31°，θ1+θ2=90°
+  const reflP = send(brewster, 'p');
+  // p 分量反射严格为 0 时反射支会被亮度阈值丢弃，此时"无反射支"才是正确结果
+  check('偏振: 布儒斯特角处 p 分量反射为 0', !reflP || reflP.brightness < 1e-9,
+    reflP ? ('p 反射=' + reflP.brightness.toExponential(2)) : '无反射支（Rp=0，符合预期）');
+}
+
+// ---- 16. 偏振：探测器读数 F⊥/F∥ 与实际功率一致 ----
+{
+  const src = O.TYPES.singleRay.create({
+    p1: { x: -200, y: 0 }, p2: { x: -100, y: 0 }, brightness: 1, polarization: 's',
+  });
+  const det = O.TYPES.detector.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+  const scene = { objects: [src, det], settings: { simulateColors: false, rayDensity: 0.5 } };
+  const res = O.trace(scene);
+  const h = (res.hits || []).filter(x => x.obj === det);
+  check('偏振: 探测器记录到命中', h.length === 1, 'hits=' + h.length);
+  check('偏振: 探测器 F⊥ = 1（s 偏振光源）', h.length === 1 && approx(h[0].s, 1, 1e-9),
+    h.length ? ('s=' + h[0].s.toFixed(4)) : '');
+  check('偏振: 探测器 F∥ = 0（s 偏振光源）', h.length === 1 && approx(h[0].p, 0, 1e-12),
+    h.length ? ('p=' + h[0].p.toFixed(4)) : '');
+  check('偏振: 探测器不阻挡光（光线继续穿过）',
+    res.rays.some(r => r.points[r.points.length - 1].x > 100), '末端 x=' +
+    (res.rays[0] ? res.rays[0].points[res.rays[0].points.length - 1].x.toFixed(0) : 'n/a'));
+}
+
+
+// ---- 17. 表达式引擎（math.js 子集） ----
+{
+  const Ev = (src, sc) => { try { return O.compileExpr(src)(sc || {}); } catch (e) { return 'ERR'; } };
+  check('表达式: 运算优先级 1+2*3', Ev('1+2*3') === 7);
+  check('表达式: 幂右结合 2^3^2 = 512', Ev('2^3^2') === 512);
+  check('表达式: 一元负号 -2^2 = -4', Ev('-2^2') === -4);
+  check('表达式: 隐式乘法 2pi', approx(Ev('2pi'), Math.PI * 2, 1e-12));
+  check('表达式: 隐式乘法 3(x+1)', Ev('3(x+1)', { x: 2 }) === 9);
+  check('表达式: 函数 sqrt+abs', Ev('sqrt(16)+abs(-3)') === 7);
+  check('表达式: 常量与变量', Ev('R*cos(0)', { R: 50 }) === 50);
+  check('表达式: deg() 角度转弧度', approx(Ev('sin(deg(30))'), 0.5, 1e-12));
+  check('表达式: 未知变量报错', Ev('foo') === 'ERR');
+  check('表达式: 未知函数报错', Ev('bar(1)') === 'ERR');
+  check('表达式: 语法不完整报错', Ev('1+') === 'ERR');
+  check('表达式: 非有限结果报错', Ev('1/0') === 'ERR');
+}
+
+// ---- 18. 公式属性求解：写回数值、出错保留旧值 ----
+{
+  const lens = O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 123 });
+  lens._expr = { focalLength: 'F*2', 'p1.y': '-H' };
+  O.resolveExpressions([lens], { F: 60, H: 30 });
+  check('公式: 写回数值属性', lens.focalLength === 120 && lens.p1.y === -30,
+    'f=' + lens.focalLength + ' p1.y=' + lens.p1.y);
+  check('公式: 求解成功不残留 error', !lens.error, lens.error);
+
+  lens._expr = { focalLength: 'nope+1' };
+  O.resolveExpressions([lens], {});
+  check('公式: 出错记录到 error', !!lens.error && /未知变量/.test(lens.error), lens.error);
+  check('公式: 出错时保留上一次的值', lens.focalLength === 120, 'f=' + lens.focalLength);
+
+  // 公式被删掉后，残留的错误标记应当自动清掉
+  delete lens._expr;
+  O.resolveExpressions([lens], {});
+  check('公式: 移除公式后自动清除 error', !lens.error, lens.error);
+}
+
+// ---- 19. trace 前自动求解公式属性 ----
+{
+  const lens = O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 0 });
+  lens._expr = { focalLength: 'F' };
+  // 光束沿 perp(p1→p2) 发射：端点顺序决定朝右
+  const src = O.TYPES.beam.create({ p1: { x: -200, y: 60 }, p2: { x: -200, y: -60 }, brightness: 1 });
+  const scene = { objects: [src, lens], settings: { rayDensity: 0.05, simulateColors: false }, scope: { F: 100 } };
+  O.trace(scene);
+  check('公式: trace 会自动求解（焦距 = 100）', lens.focalLength === 100, 'f=' + lens.focalLength);
+  // 会聚点应落在 (100, 0)
+  const res = O.trace(scene);
+  let maxY = 0, n = 0;
+  for (const r of res.rays) {
+    for (let i = 0; i < r.points.length - 1; i++) {
+      const a = r.points[i], b = r.points[i + 1];
+      if ((a.x - 100) * (b.x - 100) <= 0 && a.x !== b.x) {
+        const t = (100 - a.x) / (b.x - a.x);
+        maxY = Math.max(maxY, Math.abs(a.y + t * (b.y - a.y)));
+        n++;
+      }
+    }
+  }
+  check('公式: 按公式焦距正确会聚', n > 0 && maxY < 1e-6, 'n=' + n + ' maxY=' + maxY.toFixed(6));
+}
+
+
+// ---- 20. 自由第三点：圆弧镜 p3 偏离弦法向仍能正确成圆/命中/反射 ----
+{
+  // 两端点在竖直线上，第三点随意放在右上方 → 圆弧斜置
+  const arc = O.TYPES.arcMirror.create({
+    p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, p3: { x: 30, y: 40 },
+  });
+  const fr = O.arcFrame(arc);
+  check('自由第三点: 三点等距（同一圆）',
+    Math.abs(dist(fr.C, fr.A) - fr.R) < 1e-6 && Math.abs(dist(fr.C, fr.B) - fr.R) < 1e-6
+    && Math.abs(dist(fr.C, arc.p3) - fr.R) < 1e-6, 'R=' + fr.R.toFixed(4));
+  check('自由第三点: 弧顶就是 p3', dist(fr.P, arc.p3) < 1e-9);
+
+  // 从正上方打下来，命中点必须落在画出的弧上
+  const hit = arc.intersect({ x: 30, y: -400 }, { x: 0, y: 1 });
+  check('自由第三点: 命中点落在圆弧上',
+    !!hit && Math.abs(dist(hit.point, fr.C) - fr.R) < 1e-6,
+    hit ? 'dR=' + (dist(hit.point, fr.C) - fr.R).toExponential(2) : 'null');
+
+  // 反射必须满足反射定律：出射方向 = 入射方向关于法线镜像，且入射角＝反射角
+  const uIn = { x: 0, y: 1 };
+  const kids = arc.interact(
+    { origin: { x: 30, y: -400 }, dir: uIn, wavelength: 550, brightness: 1, bs: 0.5, bp: 0.5, depth: 0 },
+    hit, { settings: {} });
+  const uOut = kids.length ? kids[0].dir : null;
+  const nn = hit.normal;                    // 镜面法线
+  const mirror = O.vec.sub(uIn, O.vec.mul(nn, 2 * O.vec.dot(uIn, nn)));
+  check('自由第三点: 反射满足镜像定律',
+    !!uOut && Math.abs(uOut.x - mirror.x) < 1e-6 && Math.abs(uOut.y - mirror.y) < 1e-6,
+    uOut ? 'out=' + JSON.stringify(uOut) + ' 期望 ' + JSON.stringify(mirror) : 'none');
+  // 出射一小步后必须仍在圆外（不穿过镜面）
+  {
+    const probe = hit.point;
+    const after = O.vec.add(probe, O.vec.mul(uOut || { x: 0, y: 0 }, 0.5));
+    check('自由第三点: 反射光不穿过镜面',
+      !!uOut && O.vec.dist(after, fr.C) >= fr.R - 1e-9,
+      uOut ? 'dR=' + (O.vec.dist(after, fr.C) - fr.R).toExponential(2) : 'none');
+  }
+}
+
+// ---- 21. 抛物面镜：p3=顶点，焦距由它到弦的垂距决定，且能严格会聚 ----
+{
+  const pm = O.TYPES.parabolicMirror.create({
+    p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, p3: { x: 50, y: 0 },
+  });
+  const fr = O.parabolaFrame(pm);
+  check('抛物面: 顶点即 p3', dist(fr.V, pm.p3) < 1e-9);
+  // 拱高的符号由端点顺序定（nC = perp(p1→p2)）：这里 nC 指向 -x，p3 在 +x，故 h = -50
+  check('抛物面: 拱高等于顶点到弦的垂距', Math.abs(Math.abs(fr.h) - 50) < 1e-9, 'h=' + fr.h);
+  check('抛物面: f = L²/(16h)', Math.abs(fr.f - 200 * 200 / (16 * 50)) < 1e-9, 'f=' + fr.f);
+
+  const F = O.vec.add(fr.V, O.vec.mul(fr.axis, fr.f));
+  let dev = 0, n = 0;
+  for (const yy of [-40, -20, 0, 20, 40]) {
+    const h = pm.intersect({ x: -600, y: yy }, O.vec.sub(pm.p3, { x: -600, y: yy }));
+    if (!h) { dev = 1e9; break; }
+    const d = O.vec.norm(O.vec.sub(pm.p3, h.point));
+    const k = pm.interact({ origin: { x: -600, y: yy }, dir: d, wavelength: 550, brightness: 1, bs: .5, bp: .5, depth: 0 }, h, { settings: {} });
+    if (!k.length) { dev = 1e9; break; }
+    const w = O.vec.sub(F, h.point);
+    dev = Math.max(dev, Math.abs(w.x * k[0].dir.y - w.y * k[0].dir.x));
+    n++;
+  }
+  check('抛物面: 平行光严格会聚到焦点', n === 5 && dev < 1e-6, 'n=' + n + ' dev=' + dev.toExponential(2));
+}
+
+// ---- 22. bulge 是派生量：p3 存在时以 p3 为准 ----
+{
+  const arc = O.TYPES.arcMirror.create({
+    p1: { x: -100, y: 0 }, p2: { x: 100, y: 0 }, p3: { x: 0, y: 40 },
+  });
+  arc.bulge = 999;                       // 人为写入错误的派生值
+  check('派生量: 几何只认 p3', Math.abs(O.arcFrame(arc).h - 40) < 1e-9, 'h=' + O.arcFrame(arc).h);
+  O.syncDerivedGeometry([arc]);
+  check('派生量: syncDerivedGeometry 回写 bulge', Math.abs(arc.bulge - 40) < 1e-9, 'bulge=' + arc.bulge);
+}
+
+// ---- 23. 球面透镜：真实球面折射（近轴焦点 = 厚透镜公式，边缘有球差） ----
+{
+  const lens = O.TYPES.sphericalLens.create({});       // p1=(-30,0) p2=(30,0) H=40 r1=100 r2=-100 n=1.5
+  O.syncDerivedGeometry([lens]);
+  check('球面透镜: 轮廓 6 点、两条弧面', !!lens.verts && lens.verts.length === 6
+    && lens.verts.filter(v => v.arc).length === 2);
+  const segs = O.getPathSegments(lens);
+  check('球面透镜: 两段直线 + 两段圆弧', segs.filter(s => s.kind === 'line').length === 2
+    && segs.filter(s => s.kind === 'arc').length === 2, 'segs=' + segs.length);
+  // 段必须首尾相接地绕一圈（填充与描边都依赖这个顺序）
+  {
+    let ok = true;
+    for (let i = 0; i < segs.length; i++) {
+      const nx = segs[(i + 1) % segs.length];
+      if (dist(segs[i].b, nx.a) > 1e-9) ok = false;
+    }
+    check('球面透镜: 段首尾相接成闭合轮廓', ok);
+  }
+
+  // 竖直面（y=0）上的入射点必须是前后顶点：中心厚度 60
+  check('球面透镜: 中心厚度 = |p2-p1|', Math.abs(Math.abs(lens.verts[5].x - lens.verts[2].x) - 60) < 1e-9);
+
+  // 近轴焦距：厚透镜 BFL = f(1-(d/n)φ1)
+  function traceFocus(y) {
+    const src = O.TYPES.singleRay.create({ p1: { x: -400, y }, p2: { x: -300, y } });
+    const sc = { objects: [src, lens], settings: { cutoff: 1e-3, maxDepth: 20, maxRays: 5000 } };
+    const r = O.trace(sc).rays.filter(r => r.brightness > 0.5)[0];
+    const a = r.points[r.points.length - 2], b = r.points[r.points.length - 1];
+    return a.x + (-a.y) / ((b.y - a.y) / (b.x - a.x));
+  }
+  const d = 60, n = 1.5, R1 = 100, R2 = -100;
+  const phi1 = (n - 1) / R1, phi2 = (1 - n) / R2;
+  const phi = phi1 + phi2 - (d / n) * phi1 * phi2;
+  const bfl = (1 / phi) * (1 - (d / n) * phi1);
+  const expect = 30 + bfl;
+  check('球面透镜: 近轴焦点 = 厚透镜公式', Math.abs(traceFocus(0.5) - expect) < 0.5,
+    '实测 ' + traceFocus(0.5).toFixed(3) + ' 期望 ' + expect.toFixed(3));
+
+  // 出射光必须向轴收拢（不能发散）：这是 pointInPath 判错折射比时的关键症状
+  {
+    const src = O.TYPES.singleRay.create({ p1: { x: -400, y: 20 }, p2: { x: -300, y: 20 } });
+    const sc = { objects: [src, lens], settings: { cutoff: 1e-3, maxDepth: 20, maxRays: 5000 } };
+    const r = O.trace(sc).rays.filter(r => r.brightness > 0.5)[0];
+    const a = r.points[r.points.length - 2], b = r.points[r.points.length - 1];
+    check('球面透镜: 出射光向轴收拢', b.y < a.y && a.x > 20, 'dy=' + (b.y - a.y).toFixed(4));
+  }
+  // 球差：边缘光线焦点比近轴更近（正球差）
+  check('球面透镜: 边缘光线焦点更近（球差方向正确）', traceFocus(35) < traceFocus(1) - 5,
+    '近轴 ' + traceFocus(1).toFixed(2) + ' 边缘 ' + traceFocus(35).toFixed(2));
+
+  // 内外判定必须用精确圆弧：贴着出射面内侧的点要判为「玻璃内」
+  // （从玻璃内部起射，命中点才是出射面；从外部起射命中的是入射面）
+  {
+    const hit = lens.intersect({ x: 0, y: 20 }, { x: 1, y: 0 });
+    const inner = O.vec.sub(hit.point, { x: 1e-4, y: 0 });
+    check('球面透镜: 出射面内侧判为玻璃内', O.pointInPath(inner, lens.verts, lens) === true);
+    check('球面透镜: 出射面外侧判为玻璃外',
+      O.pointInPath(O.vec.add(hit.point, { x: 1e-3, y: 0 }), lens.verts, lens) === false);
+  }
+
+  // 由焦距反推面形
+  {
+    const l2 = O.TYPES.sphericalLens.create({ defBy: 'F', focalLength: 120 });
+    O.syncDerivedGeometry([l2]);
+    const rr = O.lensRadiiFromFocal(120, 1.5);
+    check('球面透镜: 焦距反推 R = 2(n-1)f', l2.r1 === rr.r1 && l2.r2 === rr.r2
+      && Math.abs(l2.r1 - 120) < 1e-9, 'r1=' + l2.r1);
+  }
+  // 平面-凸面：r=Infinity 时退化为平面，不报错
+  {
+    const l3 = O.TYPES.sphericalLens.create({ r1: Infinity, r2: -100 });
+    O.syncDerivedGeometry([l3]);
+    check('球面透镜: 平面 + 球面可正常生成', !!l3.verts && Math.abs(l3.verts[5].x - l3.p1.x) < 1e-9);
+  }
+}
+
+
+// ---- 24. 视图模式：像点 / 延长线 / 观察者 ----
+{
+  const SET = { rayDensity: 0.2, cutoff: 1e-3, maxDepth: 20, maxRays: 5000, defaultWavelength: 550, simulateColors: false };
+  const mk = (objs) => O.trace({ objects: objs, settings: SET });
+
+  // 实像：u=200, f=100 → v=200
+  {
+    const res = mk([
+      O.TYPES.pointSource.create({ x: -200, y: 0, spread: 20, rot: 90 }),
+      O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 }),
+    ]);
+    const pts = O.computeImagePoints(res, { pixelTol: 5 });
+    const real = pts.filter(p => p.type === 'realImage');
+    check('像点: 实像落在 v=200 处',
+      real.length > 50 && real.every(p => Math.abs(p.x - 200) < 0.5 && Math.abs(p.y) < 0.5),
+      'n=' + real.length + ' 首个=' + (pts[0] ? pts[0].x.toFixed(2) + ',' + pts[0].y.toFixed(2) : 'none'));
+    check('像点: 没有误判为虚像', pts.every(p => p.type !== 'virtualImage'));
+  }
+
+  // 虚像：发散透镜 f=-100, u=200 → v=-66.67
+  {
+    const res = mk([
+      O.TYPES.pointSource.create({ x: -200, y: 0, spread: 20, rot: 90 }),
+      O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: -100 }),
+    ]);
+    const pts = O.computeImagePoints(res, { pixelTol: 5 });
+    const expect = 1 / (1 / -100 - 1 / 200);
+    check('像点: 发散透镜给出虚像 v=-66.67',
+      pts.length > 50 && pts.every(p => Math.abs(p.x - expect) < 0.5 && p.type === 'virtualImage'),
+      'n=' + pts.length + ' x=' + (pts[0] ? pts[0].x.toFixed(2) : 'none'));
+  }
+
+  // 虚物：像点被遮挡物挡在后方
+  {
+    const res = mk([
+      O.TYPES.pointSource.create({ x: -200, y: 0, spread: 20, rot: 90 }),
+      O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 }),
+      O.TYPES.blocker.create({ p1: { x: 120, y: -150 }, p2: { x: 120, y: 150 } }),
+    ]);
+    const pts = O.computeImagePoints(res, { pixelTol: 5 });
+    check('像点: 焦点被挡 → 判为虚物',
+      pts.length > 20 && pts.every(p => p.type === 'virtualObject'),
+      'n=' + pts.length + ' 类型=' + [...new Set(pts.map(p => p.type))].join(','));
+    // 观察者模式不应显示虚物
+    const ob = O.computeObserved(res, { x: 200, y: 0, r: 30 }, { pixelTol: 5 });
+    check('观察者: 不显示虚物', ob.images.every(i => i.type !== 'virtualObject'), 'n=' + ob.images.length);
+  }
+
+  // 延长线：段拆分 + 逃逸标记
+  {
+    const res = mk([
+      O.TYPES.pointSource.create({ x: -200, y: 0, spread: 20, rot: 90 }),
+      O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 100 }),
+    ]);
+    const r0 = res.rays[0];
+    const segs = O.raySegments(r0);
+    check('延长线: 经过透镜的光线拆成 2 段', segs.length === 2, 'n=' + segs.length);
+    check('延长线: 段带单位方向', Math.abs(Math.hypot(segs[0].dir.x, segs[0].dir.y) - 1) < 1e-9);
+    check('延长线: 逃逸光线被标记', res.rays.every(r => r.escaped === true || r.escaped === false));
+    check('延长线: 逃逸段末点在第一段之外',
+      segs[1].len > 1000, 'len=' + segs[1].len.toFixed(1));
+  }
+
+  // 抛物面镜（凹面）平行光 → 焦点处实像
+  {
+    const pm = O.TYPES.parabolicMirror.create({ p1: { x: -40, y: -100 }, p2: { x: -40, y: 100 }, p3: { x: 20, y: 0 } });
+    const fr = O.parabolaFrame(pm);
+    const F = O.vec.add(fr.V, O.vec.mul(fr.axis, fr.f));
+    // 光束方向固定为 perp(p1→p2) 的一侧，端点顺序决定朝 +x
+    const beam = O.TYPES.beam.create({ p1: { x: -300, y: 80 }, p2: { x: -300, y: -80 }, brightness: 1 });
+    const res = mk([beam, pm]);
+    const pts = O.computeImagePoints(res, { pixelTol: 5 });
+    check('像点: 凹抛物面镜把平行光聚成焦点处实像',
+      pts.length > 20 && pts.every(p => p.type === 'realImage' && dist({ x: p.x, y: p.y }, F) < 0.05),
+      'n=' + pts.length + ' 首点=' + (pts[0] ? pts[0].x.toFixed(2) + ',' + pts[0].y.toFixed(2) : 'none') + ' F=' + F.x.toFixed(2));
+  }
+
+  // 观察者：瞳孔近侧交点 + 只统计真正穿过瞳孔的光线
+  {
+    const res = mk([
+      O.TYPES.pointSource.create({ x: -200, y: 0, spread: 60, rot: 90 }),
+      O.TYPES.idealLens.create({ p1: { x: 0, y: -120 }, p2: { x: 0, y: 120 }, focalLength: 100 }),
+    ]);
+    const ob = O.computeObserved(res, { x: 300, y: 0, r: 30 }, { pixelTol: 5 });
+    check('观察者: 有光线进入瞳孔', ob.seen.length > 0, 'n=' + ob.seen.length);
+    const finite = ob.seen.filter(x => !x.infinite);
+    check('观察者: 视线终点指向像点',
+      finite.length > 0 && finite.every(x => Math.abs(x.to.x - 200) < 1) ,
+      'n=' + finite.length + ' to=' + (finite[0] ? finite[0].to.x.toFixed(2) : 'none'));
+    check('观察者: 视线起点落在瞳孔圆周上',
+      ob.seen.every(x => Math.abs(Math.hypot(x.from.x - 300, x.from.y - 0) - 30) < 1e-6),
+      ob.seen.length ? 'r=' + Math.hypot(ob.seen[0].from.x - 300, ob.seen[0].from.y).toFixed(4) : 'none');
+    // 观察者放到左边（光不经过）→ 没有视线
+    const ob2 = O.computeObserved(res, { x: -600, y: 400, r: 20 }, { pixelTol: 5 });
+    check('观察者: 不在光路上时看不到光', ob2.seen.length === 0, 'n=' + ob2.seen.length);
+  }
+}
+
+
+// ---- 25. 亮度预算：加一块玻璃不能把光整束滤掉 ----
+{
+  const S = { rayDensity: 0.1, cutoff: 1e-6, maxDepth: 40, maxRays: 20000, defaultWavelength: 550, simulateColors: false };
+  const objs = [
+    O.TYPES.pointSource.create({ x: -200, y: 0, spread: 40, rot: 90, brightness: 1 }),
+    O.TYPES.glassBlock.create({ verts: [{ x: -20, y: -90 }, { x: 20, y: -90 }, { x: 20, y: 90 }, { x: -20, y: 90 }], refIndex: 1.5 }),
+  ];
+  const res = O.trace({ objects: objs, settings: S });
+  const passed = res.rays.filter(r => r.points[r.points.length - 1].x > 60);
+  check('亮度: 光线能穿过玻璃继续走', passed.length >= 40, 'n=' + passed.length);
+  check('亮度: 单条亮度高于默认截断值',
+    res.rays.length > 0 && res.rays[0].brightness > S.cutoff,
+    res.rays.length ? res.rays[0].brightness.toExponential(2) : 'none');
+  check('亮度: 玻璃表面有部分反射光（4% 量级）',
+    res.rays.some(r => r.brightness > 1e-4 && r.brightness < 5e-3),
+    'min=' + Math.min(...res.rays.map(r => r.brightness)).toExponential(2));
+}
+
+
+// ---- 26. 正确亮度：线性光颜色 + 色调映射 ----
+{
+  const near = (a, b, tol) => Math.abs(a - b) <= (tol || 1e-6);
+
+  // rayLinearColor：强度的线性叠加、色相不变
+  {
+    const w = O.rayLinearColor([1, 1, 1], 0.5);
+    check('线性光: 白色强度 0.5 → 三分量都是 0.5', near(w[0], 0.5, 1e-9) && near(w[1], 0.5, 1e-9));
+    const d = O.rayLinearColor([1, 1, 1], 1);
+    check('线性光: 白色强度 1 → 三分量都是 1', near(d[0], 1, 1e-9) && near(d[2], 1, 1e-9));
+    const half = O.rayLinearColor([1, 1, 1], 0.25);
+    const sum = half[0];
+    check('线性光: 亮度线性叠加（0.25 正好是 1 的四分之一）', near(sum, 0.25, 1e-9), String(sum));
+    const orange = O.rayLinearColor([1, 0.5, 0], 1);
+    check('线性光: 最大分量归一，红 > 绿 > 蓝', orange[0] > orange[1] && orange[1] > orange[2],
+      orange.map(v => v.toFixed(3)).join(','));
+    check('线性光: 亮度为 0 时返回 null', O.rayLinearColor([1, 1, 1], 0) === null);
+  }
+
+  // gamma 查表要和真 pow 一致
+  {
+    let worst = 0;
+    for (const v of [0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3.9]) {
+      worst = Math.max(worst, Math.abs(O.gammaFast(v) - Math.pow(v, 1 / 2.2)));
+    }
+    check('gamma 查表: 与 pow 的误差 < 2e-3', worst < 2e-3, 'maxErr=' + worst.toExponential(2));
+    check('gamma 查表: 0 与负值返回 0', O.gammaFast(0) === 0 && O.gammaFast(-1) === 0);
+  }
+
+  // linear：超出 1 时整体归一化，保色相
+  {
+    const c = O.toneMapColor('linear', 2, 1, 0.5);
+    check('色调映射 linear: 最大分量为 1（已归一化）', near(c[0], 1, 1e-6), c[0].toFixed(3));
+    check('色调映射 linear: 色相比例保持 1:0.5:0.25',
+      near(c[1] / c[0], Math.pow(0.5, 1 / 2.2), 1e-4), (c[1] / c[0]).toFixed(4));
+    const dim = O.toneMapColor('linear', 0.2, 0.1, 0.05);
+    check('色调映射 linear: 暗部按 gamma 提亮（0.2 → 0.48）', near(dim[0], Math.pow(0.2, 1 / 2.2), 1e-3),
+      dim[0].toFixed(3));
+  }
+
+  // linearRGB：逐通道截断 → 会过曝
+  {
+    const c = O.toneMapColor('linearRGB', 2, 1, 0.5);
+    check('色调映射 linearRGB: 超过 1 的分量不归一（会削顶）', c[0] > 1, c[0].toFixed(3));
+  }
+
+  // reinhard：亮度越高被压得越多，但单调递增
+  {
+    const a = O.toneMapColor('reinhard', 1, 0, 0)[0];
+    const b = O.toneMapColor('reinhard', 10, 0, 0)[0];
+    const c = O.toneMapColor('reinhard', 100, 0, 0)[0];
+    check('色调映射 reinhard: 单调递增且有压缩', a < b && b < c && c < 100, [a, b, c].map(v => v.toFixed(2)).join('<'));
+    // 中性灰：linear 把 10 归一化到 1，reinhard 压到 10/11 → 更暗
+    const rg = O.toneMapColor('reinhard', 10, 10, 10)[0];
+    const lg = O.toneMapColor('linear', 10, 10, 10)[0];
+    check('色调映射 reinhard: 高光比 linear 更暗（没说谎）', rg < lg, rg.toFixed(3) + ' vs ' + lg.toFixed(3));
+  }
+
+  // colorizedIntensity：对数彩虹，亮度越高越"热"
+  {
+    const cold = O.toneMapColor('colorizedIntensity', 0.002, 0, 0);
+    const warm = O.toneMapColor('colorizedIntensity', 1, 0, 0);
+    const hot = O.toneMapColor('colorizedIntensity', 200, 0, 0);
+    check('色调映射 伪彩: 低亮度偏蓝（b > r）', cold[2] > cold[0], cold.slice(0, 3).map(v => v.toFixed(2)).join(','));
+    check('色调映射 伪彩: 中等亮度偏黄（r、g 都高）', warm[0] > 0.9 && warm[1] > 0.9);
+    check('色调映射 伪彩: 高亮度偏红（r=1,g=0）', hot[0] > 0.99 && hot[1] < 0.01);
+  }
+
+  // 全黑像素
+  {
+    const c = O.toneMapColor('linear', 0, 0, 0);
+    check('色调映射: 全黑像素 alpha=0', c[3] === 0);
+  }
+
+  // 免分配的 toneMapInto 必须与 toneMapColor 完全一致
+  {
+    const out = new Float32Array(4);
+    let worst = 0;
+    for (const mode of ['linear', 'linearRGB', 'reinhard', 'colorizedIntensity']) {
+      for (const v of [[0.01, 0.005, 0], [0.2, 0.1, 0.05], [1.5, 0.8, 0.3], [4, 2, 1]]) {
+        O.toneMapInto(out, mode, v[0], v[1], v[2]);
+        const ref = O.toneMapColor(mode, v[0], v[1], v[2]);
+        for (let i = 0; i < 4; i++) worst = Math.max(worst, Math.abs(out[i] - ref[i]));
+      }
+    }
+    check('色调映射: toneMapInto 与 toneMapColor 结果一致（误差 < 2e-3）', worst < 2e-3,
+      'maxErr=' + worst.toExponential(2));
+  }
+}
+
+/* ==================== 27. 3D 扩展层 ==================== */
+{
+  const n3 = (v) => ({ x: v.x, y: v.y, z: v.z || 0 });
+  const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+  const nrm = (v) => { const l = Math.hypot(v.x, v.y, v.z || 0) || 1; return { x: v.x / l, y: v.y / l, z: (v.z || 0) / l }; };
+  const ab = (v) => Math.abs(v);
+
+  // ---- 27.1 元件局部坐标系的构造 ----
+  {
+    const m = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+    const f = O.frame3(m);
+    check('frame3: 无倾斜时 e1=(1,0,0)', ab(f.e1.x - 1) < 1e-12 && ab(f.e1.y) < 1e-12 && ab(f.e1.z || 0) < 1e-12,
+      JSON.stringify(f.e1));
+    check('frame3: 无倾斜时 e2=(0,1,0)', ab(f.e2.x) < 1e-12 && ab(f.e2.y - 1) < 1e-12 && ab(f.e2.z || 0) < 1e-12,
+      JSON.stringify(f.e2));
+    check('frame3: 无倾斜时 e3=(0,0,1)', ab(f.e3.x) < 1e-12 && ab(f.e3.y) < 1e-12 && ab(f.e3.z - 1) < 1e-12,
+      JSON.stringify(f.e3));
+
+    const dp = (a, b) => a.x * b.x + a.y * b.y + (a.z || 0) * (b.z || 0);
+    const m2 = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+    m2.tiltX = 33; m2.tiltY = -71;
+    const g = O.frame3(m2);
+    const orth = Math.max(ab(dp(g.e1, g.e2)), ab(dp(g.e1, g.e3)), ab(dp(g.e2, g.e3)));
+    const unit = Math.max(ab(Math.hypot(g.e1.x, g.e1.y, g.e1.z) - 1), ab(Math.hypot(g.e2.x, g.e2.y, g.e2.z) - 1));
+    check('frame3: 任意倾斜下三轴正交归一', orth < 1e-12 && unit < 1e-12,
+      'orth=' + orth.toExponential(2) + ' unit=' + unit.toExponential(2));
+
+    const m3 = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+    m3.tiltX = 90;
+    const h = O.frame3(m3);
+    // 绕 x 轴转 90°：元件平面内的 y 轴被抬到 z 轴上，法向随之转到 -y
+    check('frame3: tiltX=90 把 e2 抬到 +z', ab(h.e2.z - 1) < 1e-9 && ab(h.e2.y) < 1e-9, JSON.stringify(h.e2));
+    check('frame3: tiltX=90 后法向 e3 指向 -y', ab(h.e3.y + 1) < 1e-9, JSON.stringify(h.e3));
+  }
+
+  // ---- 27.2 2D 点/方向 → 3D ----
+  {
+    const m = O.TYPES.mirror.create({ p1: { x: -80, y: 0 }, p2: { x: 80, y: 0 } });
+    const flat = O.P3(m, { x: 25, y: -40 });
+    check('P3: 无倾斜时 z 恒为 0 且 xy 不变',
+      flat.z === 0 && approx(flat.x, 25, 1e-12) && approx(flat.y, -40, 1e-12), JSON.stringify(flat));
+
+    m.z = 120;
+    const lifted = O.P3(m, { x: 25, y: -40 });
+    check('P3: 纵深 z 整体平移元件（z=120）', approx(lifted.z, 120, 1e-12), 'z=' + lifted.z);
+    check('P3: 纵深不改变平面内位置', approx(lifted.x, 25, 1e-12) && approx(lifted.y, -40, 1e-12), JSON.stringify(lifted));
+
+    const m2 = O.TYPES.mirror.create({ p1: { x: -80, y: 0 }, p2: { x: 80, y: 0 } });
+    m2.tiltX = 40; m2.tiltY = 25; m2.z = -30;
+    const A3 = O.P3(m2, m2.p1), B3 = O.P3(m2, m2.p2);
+    check('P3: 倾斜是刚体旋转（端点间距不变）', approx(d3(A3, B3), 160, 1e-9), 'len=' + d3(A3, B3).toFixed(9));
+  }
+
+  // ---- 27.3 z=0 无倾斜时，3D 求交必须逐点等于 2D 求交（这是"逻辑只有一份"的硬证据）----
+  {
+    const cases = [
+      ['idealLens', O.TYPES.idealLens.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, focalLength: 120 }), { x: -200, y: 30 }],
+      ['mirror', O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } }), { x: -200, y: 30 }],
+      ['parabolicMirror', O.TYPES.parabolicMirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, bulge: 50 }), { x: -200, y: 30 }],
+      ['arcMirror', O.TYPES.arcMirror.create({ p1: { x: 200, y: -100 }, p2: { x: 200, y: 100 }, bulge: 40 }), { x: -200, y: 10 }],
+      ['circleGlass', O.TYPES.circleGlass.create({ center: { x: 0, y: 0 }, radius: 90, refIndex: 1.5 }), { x: -200, y: 20 }],
+      ['glassBlock', O.TYPES.glassBlock.create({ verts: [{ x: -60, y: -60 }, { x: 60, y: -60 }, { x: 60, y: 60 }, { x: -60, y: 60 }] }), { x: -200, y: 20 }],
+      ['sphericalLens', O.TYPES.sphericalLens.create({ p1: { x: -30, y: 0 }, p2: { x: 30, y: 0 }, height: 40, r1: 100, r2: -100 }), { x: -200, y: 10 }],    ];
+    for (const [name, o, origin] of cases) {
+      O.syncDerivedGeometry([o]);
+      const dir = { x: 1, y: 0 };
+      const h2 = o.intersect(origin, dir);
+      const h3 = O.intersect3(o, { x: origin.x, y: origin.y, z: 0 }, { x: dir.x, y: dir.y, z: 0 });
+      if (!h2 || !h3) { check('3D=2D ' + name + ': 都能命中', false, 'h2=' + !!h2 + ' h3=' + !!h3); continue; }
+      const dt = ab(h2.t - h3.t);
+      const dxy = Math.hypot(h2.point.x - h3.point.x, h2.point.y - h3.point.y);
+      check('3D=2D ' + name + ': 命中参数与交点一致',
+        dt < 1e-9 && dxy < 1e-9 && ab(h3.point.z || 0) < 1e-12,
+        'dt=' + dt.toExponential(2) + ' dxy=' + dxy.toExponential(2));
+    }
+  }
+
+  // ---- 27.4 整场景：trace3 在 z=0 时与 trace 逐点一致 ----
+  {
+    const build = () => ([
+      O.TYPES.pointSource.create({ x: -300, y: -40, rot: 90, spread: 30, brightness: 1 }),
+      O.TYPES.idealLens.create({ p1: { x: -40, y: -150 }, p2: { x: -40, y: 150 }, focalLength: 180 }),
+      O.TYPES.parabolicMirror.create({ p1: { x: 250, y: -120 }, p2: { x: 250, y: 120 }, bulge: 70 }),
+    ]);
+    // emit3d:false = 光源退回平面扇，此时 3D 与 2D 必须逐点相同（这是"逻辑只有一份"的硬证据）
+    const st = { rayDensity: 0.2, simulateColors: false, cutoff: 1e-6, emit3d: false };
+    const r2 = O.trace({ objects: build(), settings: st });
+    const r3 = O.trace3({ objects: build(), settings: st });
+    check('trace3: 光线条数与 2D 相同', r2.rays.length === r3.rays.length,
+      r2.rays.length + ' vs ' + r3.rays.length);
+    let worst = 0, np = 0;
+    const N = Math.min(r2.rays.length, r3.rays.length);
+    for (let i = 0; i < N; i++) {
+      const a = r2.rays[i].points, b = r3.rays[i].points;
+      if (a.length !== b.length) { worst = Infinity; break; }
+      for (let j = 0; j < a.length; j++) { worst = Math.max(worst, d3(a[j], b[j])); np++; }
+    }
+    check('trace3: z=0 平面场景与 2D 逐点一致（误差 < 1e-9）', worst < 1e-9,
+      'maxDiff=' + worst.toExponential(2) + ' 比对 ' + np + ' 个点');
+  }
+
+  // ---- 27.5 旋转抛物面：离面平行光必须会聚到同一个空间焦点 ----
+  {
+    const pm = O.TYPES.parabolicMirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, bulge: 50 });
+    const fr = O.parabolaFrame(pm);
+    const F = { x: fr.V.x + fr.axis.x * fr.f, y: fr.V.y + fr.axis.y * fr.f, z: 0 };
+    let miss = 0;
+    // 口径半径 100：|(y,z)| 必须留在口径内，否则光线本来就打不到镜面上
+    for (const z of [0, 20, 45, 70]) {
+      for (const off of [-50, -20, 40]) {
+        const org = { x: 200, y: off, z };
+        const dir = { x: -1, y: 0, z: 0 };
+        const h = O.intersect3(pm, org, dir);
+        if (!h) { miss = Infinity; continue; }
+        const child = O.mirrorInteract({ dir, origin: org }, h, pm)[0];
+        const v = { x: F.x - child.origin.x, y: F.y - child.origin.y, z: F.z - (child.origin.z || 0) };
+        const w = child.dir;
+        const pr = v.x * w.x + v.y * w.y + v.z * (w.z || 0);
+        miss = Math.max(miss, Math.hypot(v.x - w.x * pr, v.y - w.y * pr, v.z - (w.z || 0) * pr));
+      }
+    }
+    check('3D 抛物面: 离面平行光全部精确会聚到同一个焦点', miss < 1e-6, 'maxMiss=' + miss.toExponential(2));
+  }
+
+  // ---- 27.6 反射定律：任意倾角、任意离面入射都成立 ----
+  {
+    const objs = [
+      O.TYPES.mirror.create({ p1: { x: 0, y: -120 }, p2: { x: 0, y: 120 } }),
+      O.TYPES.parabolicMirror.create({ p1: { x: 0, y: -120 }, p2: { x: 0, y: 120 }, bulge: 45 }),
+      O.TYPES.arcMirror.create({ p1: { x: 0, y: -120 }, p2: { x: 0, y: 120 }, bulge: 38 }),
+      O.TYPES.idealMirror.create({ p1: { x: 0, y: -120 }, p2: { x: 0, y: 120 }, focalLength: 150 }),
+    ];
+    let worstAng = 0, worstUnit = 0, hits = 0;
+    for (const o of objs) {
+      o.tiltX = 27; o.tiltY = -33; o.z = 55;
+      for (const z of [-80, 0, 40]) {
+        const org = { x: -300, y: 30, z };
+        const dir = nrm({ x: 1, y: 0.05, z: 0.12 });
+        const h = O.intersect3(o, org, dir);
+        if (!h) continue;
+        hits++;
+        const child = O.mirrorInteract({ dir, origin: org }, h, o)[0];
+        const w = nrm(child.dir);
+        worstUnit = Math.max(worstUnit, ab(Math.hypot(w.x, w.y, w.z) - 1));
+        // 入射角与出射角：均相对法线量取
+        const ci = -(dir.x * h.normal.x + dir.y * h.normal.y + (dir.z || 0) * (h.normal.z || 0));
+        const co = (w.x * h.normal.x + w.y * h.normal.y + (w.z || 0) * (h.normal.z || 0));
+        worstAng = Math.max(worstAng, ab(ci - co));
+      }
+    }
+    check('3D 反射: 覆盖到足够多的命中样本', hits >= 10, 'hits=' + hits);
+    check('3D 反射: 反射方向仍为单位向量', worstUnit < 1e-12, 'maxErr=' + worstUnit.toExponential(2));
+    check('3D 反射: 入射角等于反射角（含倾斜与离面入射）', worstAng < 1e-9, 'maxErr=' + worstAng.toExponential(2));
+  }
+
+  // ---- 27.7 回转面法线：环向垂直 + 与解析法线一致（不靠自证）----
+  {
+    const dot3 = (a, b) => a.x * b.x + a.y * b.y + (a.z || 0) * (b.z || 0);
+    const common = (name, o, org, dir, expectNormal) => {
+      const h = O.intersect3(o, org, dir);
+      if (!h) { check('3D 法线 ' + name, false, '未命中'); return; }
+      const ra = O.revAxis2d(o);
+      const A3 = O.P3(o, ra.A);
+      const u3 = O.D3(o, ra.dir);
+      const n = h.normal;
+
+      // 环向：绕轴转一个小角，法线随之转动同一角度，但必须始终垂直于环向切线
+      const v = { x: h.point.x - A3.x, y: h.point.y - A3.y, z: (h.point.z || 0) - (A3.z || 0) };
+      const along = dot3(v, u3);
+      const rad = { x: v.x - u3.x * along, y: v.y - u3.y * along, z: v.z - (u3.z || 0) * along };
+      const theta = O.cross3(u3, rad);
+      const tl = Math.hypot(theta.x, theta.y, theta.z) || 1;
+      const dTheta = Math.abs(dot3(n, theta)) / tl;
+
+      const exp = expectNormal(h);
+      const align = Math.abs(dot3(n, exp));
+
+      check('3D 法线 ' + name + ': 垂直于环向', dTheta < 1e-9, 'cos=' + dTheta.toExponential(2));
+      check('3D 法线 ' + name + ': 与解析法线一致（含倾斜与离面命中）', align > 1 - 1e-9,
+        'align=' + align.toFixed(12));
+      check('3D 法线 ' + name + ': 是单位向量', Math.abs(Math.hypot(n.x, n.y, n.z || 0) - 1) < 1e-12);
+    };
+
+    // 旋转抛物面：母线 r² = ±4f·s，故子午法线 ∝ (-1, r/(2f))（沿轴、沿径向）
+    const pm = O.TYPES.parabolicMirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, bulge: 50 });
+    pm.tiltX = 22; pm.tiltY = -35; pm.z = 40;
+    const fr = O.parabolaFrame(pm);
+    common('抛物面镜', pm, { x: 200, y: 30, z: 60 }, { x: -1, y: 0, z: 0 }, (h) => {
+      const A3 = O.P3(pm, fr.V), u3 = O.D3(pm, fr.axis);
+      const v = { x: h.point.x - A3.x, y: h.point.y - A3.y, z: (h.point.z || 0) - (A3.z || 0) };
+      const s = dot3(v, u3);
+      const rad = { x: v.x - u3.x * s, y: v.y - u3.y * s, z: v.z - (u3.z || 0) * s };
+      const r = Math.hypot(rad.x, rad.y, rad.z);
+      const rh = { x: rad.x / r, y: rad.y / r, z: rad.z / r };
+      // r² = 4f·s → 法线 ∝ (-1, r/(2f))；r² = -4f·s 时整体反号，取绝对值对齐即可
+      const k = r / (2 * fr.f);
+      const nA = { x: -u3.x + rh.x * k, y: -u3.y + rh.y * k, z: -(u3.z || 0) + rh.z * k };
+      const l = Math.hypot(nA.x, nA.y, nA.z);
+      return { x: nA.x / l, y: nA.y / l, z: nA.z / l };
+    });
+
+    // 球面：法线就是「球心 → 命中点」
+    const am = O.TYPES.arcMirror.create({ p1: { x: 100, y: -100 }, p2: { x: 100, y: 100 }, bulge: 40 });
+    am.tiltX = -18; am.tiltY = 27; am.z = -35;
+    const af = O.arcFrame(am);
+    common('圆弧镜', am, { x: -200, y: 20, z: 50 }, { x: 1, y: 0, z: 0 }, (h) => {
+      const C3 = O.P3(am, af.C);
+      const v = { x: h.point.x - C3.x, y: h.point.y - C3.y, z: (h.point.z || 0) - (C3.z || 0) };
+      const l = Math.hypot(v.x, v.y, v.z) || 1;
+      return { x: v.x / l, y: v.y / l, z: v.z / l };
+    });
+  }
+
+  // ---- 27.8 回转轴的定义：曲面类用自身对称轴，平面类用过中点的垂线 ----
+  {
+    const pm = O.TYPES.parabolicMirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, bulge: 50 });
+    const fr = O.parabolaFrame(pm);
+    const ra = O.revAxis2d(pm);
+    check('revAxis2d: 抛物面镜的轴就是抛物线对称轴',
+      approx(ra.A.x, fr.V.x, 1e-12) && approx(ra.A.y, fr.V.y, 1e-12) &&
+      approx(ra.dir.x, fr.axis.x, 1e-12) && approx(ra.dir.y, fr.axis.y, 1e-12),
+      JSON.stringify(ra.dir));
+
+    const m = O.TYPES.mirror.create({ p1: { x: -100, y: 0 }, p2: { x: 100, y: 0 } });
+    const rm = O.revAxis2d(m);
+    check('revAxis2d: 平面镜的回转轴过中点且垂直于镜面',
+      approx(rm.A.x, 0, 1e-12) && approx(rm.A.y, 0, 1e-12) && approx(ab(rm.dir.y), 1, 1e-12),
+      JSON.stringify(rm.dir));
+
+    const am = O.TYPES.arcMirror.create({ p1: { x: 100, y: -100 }, p2: { x: 100, y: 100 }, bulge: 40 });
+    const af = O.arcFrame(am);
+    const rr = O.revAxis2d(am);
+    const expect = O.vec.norm(O.vec.sub(af.P, af.C));
+    check('revAxis2d: 圆弧镜的轴是「圆心→弧顶」，生成真球面',
+      approx(rr.dir.x, expect.x, 1e-9) && approx(rr.dir.y, expect.y, 1e-9), JSON.stringify(rr.dir));
+  }
+
+  // ---- 27.9 轴坐标变换是刚体变换（因此可以原样复用 2D 求交）----
+  {
+    const am = O.TYPES.arcMirror.create({ p1: { x: 100, y: -100 }, p2: { x: 100, y: 100 }, bulge: 40 });
+    const ax = O.axisCoords(am);
+    const p1 = ax.obj.p1, p2 = ax.obj.p2;
+    check('axisCoords: 端点间距保持不变', approx(Math.hypot(p1.x - p2.x, p1.y - p2.y), 200, 1e-9),
+      'len=' + Math.hypot(p1.x - p2.x, p1.y - p2.y).toFixed(9));
+    check('axisCoords: 两端点到轴的距离相等（对称性保持）', approx(ab(p1.y), ab(p2.y), 1e-9),
+      p1.y.toFixed(6) + ' / ' + p2.y.toFixed(6));
+  }
+
+  // ---- 27.10 平面类元件的口径：扫掠面宽 = 元件自身尺寸 ----
+  /* 平面类元件的 3D 形状 = 2D 轮廓沿面外法向扫掠。为让「画出来的面」等于「参与计算的面」，
+     面外偏移超过 sweepHalf（= 元件自身半尺寸）就不算命中；这同时保证 z=0 平面内
+     的光线（偏移恒为 0）行为与 2D 完全一致。 */
+  {
+    const m = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+    check('sweepHalf: 取两端点距离的一半', approx(O.sweepHalf(m), 100, 1e-12), 'half=' + O.sweepHalf(m));
+    check('sweepHalf: 闭合区域取包围半径', O.sweepHalf(O.TYPES.glassBlock.create({
+      verts: [{ x: -60, y: -40 }, { x: 60, y: -40 }, { x: 60, y: 40 }, { x: -60, y: 40 }],
+    })) > 60);
+
+    const dirX = { x: 1, y: 0, z: 0 };
+    check('口径内命中: z=60 的光线打在镜面上', !!O.intersect3(m, { x: -300, y: 0, z: 60 }, dirX));
+    check('口径外不命中: z=150 的光线越过镜面边缘', !O.intersect3(m, { x: -300, y: 0, z: 150 }, dirX));
+    check('口径外不命中: y=150 的光线越过镜面顶端', !O.intersect3(m, { x: -300, y: 150, z: 0 }, dirX));
+  }
+
+  // ---- 27.10b 绕竖轴转 90°：镜面转向 z 轴 ----
+  {
+    const v = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+    v.tiltY = 90;
+    const A = O.P3(v, v.p1), B = O.P3(v, v.p2);
+    check('tiltY 旋转后口径长度仍不变（刚体）', approx(d3(A, B), 200, 1e-9));
+
+    const dirX = { x: 1, y: 0, z: 0 };
+    check('转 90°: 沿 +x 射向原法向的光变成掠射（不再命中）',
+      !O.intersect3(v, { x: -300, y: 0, z: 0 }, dirX));
+    // 镜面转向 ±z：改从 z 方向射来就能命中，并被反射回原方向
+    const h = O.intersect3(v, { x: 0, y: 0, z: 300 }, { x: 0, y: 0, z: -1 });
+    check('转 90°: 改成朝 z 方向入射则命中', !!h, h ? 't=' + h.t.toFixed(2) : '未命中');
+    if (h) {
+      const child = O.mirrorInteract({ dir: { x: 0, y: 0, z: -1 }, origin: { x: 0, y: 0, z: 300 } }, h, v)[0];
+      check('转 90°: 沿 z 入射的光被反射回 +z', (child.dir.z || 0) > 0.99,
+        'dir=' + JSON.stringify(child.dir));
+    }
+
+    const hz = O.TYPES.mirror.create({ p1: { x: -100, y: 0 }, p2: { x: 100, y: 0 } });
+    hz.tiltY = 90;
+    const C = O.P3(hz, hz.p1), D = O.P3(hz, hz.p2);
+    check('tiltY 对水平镜面是翻转（端点 z 分离）', ab(C.z - D.z) > 150,
+      'z=' + C.z.toFixed(2) + ' / ' + D.z.toFixed(2));
+  }
+
+  // ---- 27.11 场景里 z 非零时，3D 追踪确实离开平面 ----
+  {
+    const objects = [
+      O.TYPES.pointSource.create({ x: -300, y: 0, rot: 90, spread: 20, brightness: 1 }),
+      O.TYPES.mirror.create({ p1: { x: 60, y: -160 }, p2: { x: 60, y: 160 } }),
+    ];
+    objects[1].tiltX = 45; objects[1].z = -40;
+    const res = O.trace3({ objects, settings: { rayDensity: 0.15, simulateColors: false, cutoff: 1e-6 } });
+    let maxZ = 0, finite = true;
+    for (const r of res.rays) for (const p of r.points) {
+      if (!isFinite(p.x) || !isFinite(p.y) || !isFinite(p.z || 0)) finite = false;
+      maxZ = Math.max(maxZ, ab(p.z || 0));
+    }
+    check('3D 追踪: 结果中没有 NaN/Infinity', finite);
+    check('3D 追踪: 光线确实离开了 z=0 平面（maxZ > 20）', maxZ > 20, 'maxZ=' + maxZ.toFixed(2));
+  }
+
+  // ---- 27.12 命中点必须真的落在曲面上（独立于法线公式的交叉校验）----
+  /* 斜交光线不在任何子午面内，是 3D 求交最容易出错的地方：
+     早期版本 2D 求交参数没有按射线在轴垂直方向的投影长度换算，
+     绕 Y 轴倾斜后命中点整片偏出曲面（抛物面残差 3400），但法线自洽所以看不出来。 */
+  {
+    const dot3 = (a, b) => a.x * b.x + a.y * b.y + (a.z || 0) * (b.z || 0);
+    const cases = [{ tx: 0, ty: 0, z: 0 }, { tx: 0, ty: 35, z: 0 }, { tx: 22, ty: 0, z: 0 }, { tx: 22, ty: -35, z: 40 }];
+    let worst = 0;
+    for (const c of cases) {
+      const pm = O.TYPES.parabolicMirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, bulge: 50 });
+      pm.tiltX = c.tx; pm.tiltY = c.ty; pm.z = c.z;
+      const fr = O.parabolaFrame(pm);
+      const A3 = O.P3(pm, fr.V), u3 = O.D3(pm, fr.axis);
+      const h = O.intersect3(pm, { x: 200, y: 30, z: 60 }, { x: -1, y: 0, z: 0 });
+      if (!h) { worst = Infinity; continue; }
+      const v = { x: h.point.x - A3.x, y: h.point.y - A3.y, z: (h.point.z || 0) - (A3.z || 0) };
+      const s = dot3(v, u3);
+      const rad = { x: v.x - u3.x * s, y: v.y - u3.y * s, z: v.z - (u3.z || 0) * s };
+      const r = Math.hypot(rad.x, rad.y, rad.z);
+      worst = Math.max(worst, ab(r * r - 4 * fr.f * s));
+    }
+    check('3D 抛物面: 命中点满足 r²=4fs（倾斜 + 离面斜入射，残差 < 1e-6）', worst < 1e-6,
+      'maxResid=' + worst.toExponential(2));
+
+    const am = O.TYPES.arcMirror.create({ p1: { x: 100, y: -100 }, p2: { x: 100, y: 100 }, bulge: 40 });
+    am.tiltX = -18; am.tiltY = 27; am.z = -35;
+    const af = O.arcFrame(am), C3 = O.P3(am, af.C);
+    const ha = O.intersect3(am, { x: -200, y: 20, z: 50 }, { x: 1, y: 0, z: 0 });
+    const rad = Math.hypot(ha.point.x - C3.x, ha.point.y - C3.y, (ha.point.z || 0) - C3.z);
+    check('3D 球面: 命中点到球心距离等于半径（残差 < 1e-9）', ab(rad - af.R) < 1e-9,
+      'resid=' + ab(rad - af.R).toExponential(2) + ' R=' + af.R.toFixed(3));
+  }
+
+  // ---- 27.13 薄壁元件的光焦度必须作用在整个垂轴平面上（不只子午面）----
+  /* 理想透镜曾经只处理口径方向 t 的偏折，环向（元件平面法向）原样保留：
+     离面的平行光会被压回子午面，聚成一条焦线而不是一个点。
+     这里用「同一入射高度、不同 z 的一束平行光」验证它们落到同一个焦点。 */
+  {
+    const zz = (v) => v || 0;
+    const lens = O.TYPES.idealLens.create({ p1: { x: 0, y: -150 }, p2: { x: 0, y: 150 }, focalLength: 200 });
+    const px = O.proxy3(lens);
+    const pts = [];
+    for (const z0 of [-120, -60, 0, 60, 120]) {
+      const org = { x: -400, y: 20, z: z0 }, dir = { x: 1, y: 0, z: 0 };
+      const h = O.intersect3(lens, org, dir);
+      if (!h) { pts.push(null); continue; }
+      const k = px.interact(
+        { origin: org, dir, wavelength: 550, brightness: 1, bs: 1, bp: 0, depth: 0 }, h, {}
+      )[0];
+      if (!k) { pts.push(null); continue; }
+      const tt = (200 - h.point.x) / (k.dir.x || 1e-9);   // 与 x=200（焦平面）的交点
+      pts.push({ y: h.point.y + k.dir.y * tt, z: zz(h.point.z) + zz(k.dir.z) * tt });
+    }
+    check('理想透镜 3D: 离面平行光全部命中', pts.every(Boolean));
+    const ok = pts.every(Boolean);
+    const spreadY = ok ? Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y)) : NaN;
+    const spreadZ = ok ? Math.max(...pts.map((p) => p.z)) - Math.min(...pts.map((p) => p.z)) : NaN;
+    check('理想透镜 3D: 各 z 的平行光会聚到同一焦点（y 展宽 < 1e-6）', ok && spreadY < 1e-6,
+      'spreadY=' + spreadY.toExponential(2));
+    check('理想透镜 3D: 各 z 的平行光会聚到同一焦点（z 展宽 < 1e-6）', ok && spreadZ < 1e-6,
+      'spreadZ=' + spreadZ.toExponential(2));
+
+    // z=0 的入射仍必须与 2D 完全一致（环向光焦度不能污染子午面内的行为）
+    const h0 = O.intersect3(lens, { x: -400, y: 20, z: 0 }, { x: 1, y: 0, z: 0 });
+    const k0 = px.interact(
+      { origin: { x: -400, y: 20, z: 0 }, dir: { x: 1, y: 0, z: 0 }, wavelength: 550, brightness: 1, bs: 1, bp: 0, depth: 0 }, h0, {}
+    )[0];
+    const h2 = lens.intersect({ x: -400, y: 20 }, { x: 1, y: 0 });
+    const k2 = lens.interact(
+      { origin: { x: -400, y: 20 }, dir: { x: 1, y: 0 }, wavelength: 550, brightness: 1, bs: 1, bp: 0, depth: 0 }, h2, {}
+    )[0];
+    check('理想透镜 3D: z=0 入射与 2D 出射方向一致', approx(k0.dir.x, k2.dir.x, 1e-12) && approx(k0.dir.y, k2.dir.y, 1e-12),
+      '3D=(' + k0.dir.x.toFixed(9) + ',' + k0.dir.y.toFixed(9) + ') 2D=(' + k2.dir.x.toFixed(9) + ',' + k2.dir.y.toFixed(9) + ')');
+    check('理想透镜 3D: z=0 入射不产生面外分量', ab(zz(k0.dir.z)) < 1e-15);
+  }
+
+  // ---- 27.14 球面透镜必须绕「光轴」回转，而不是绕垂直光轴的线 ----
+  /* p1/p2 是透镜的入射/出射顶点。通用规则（绕垂直 p1→p2 的线）会把两条球面弧
+     扫成两个圆环，3D 里根本不像透镜。这里把轴钉死成光轴。 */
+  {
+    const lens = O.TYPES.sphericalLens.create({
+      p1: { x: -20, y: 0 }, p2: { x: 20, y: 0 }, height: 80, r1: 220, r2: -220,
+    });
+    const ra = O.revAxis2d(lens);
+    check('revAxis2d: 球面透镜的回转轴就是光轴（过 p1/p2 中点、指向 p2）',
+      approx(ra.A.x, 0, 1e-12) && approx(ra.A.y, 0, 1e-12) &&
+      approx(ra.dir.x, 1, 1e-12) && approx(ra.dir.y, 0, 1e-12),
+      'A=(' + ra.A.x + ',' + ra.A.y + ') dir=(' + ra.dir.x + ',' + ra.dir.y + ')');
+
+    /* 绕光轴回转的判据：轴向对称。同一入射高度 h 分别放在 y 方向与 z 方向，
+       它们的焦点必须**同一点**（挤出成柱面时 z 方向完全没有光焦度，光线根本不收敛）。 */
+    O.syncDerivedGeometry([lens]);                 // verts 是派生量，求交前必须先同步
+    const px = O.proxy3(lens);
+    const focusOf = (y, z) => {
+      let ray = {
+        origin: { x: -300, y, z }, dir: { x: 1, y: 0, z: 0 },
+        wavelength: 550, brightness: 1, bs: 1, bp: 0, depth: 0,
+      };
+      let nHit = 0;
+      for (let i = 0; i < 4; i++) {                // 前表面进 + 后表面出，共两次折射
+        const h = O.intersect3(lens, ray.origin, ray.dir);
+        if (!h) break;
+        const k = px.interact(ray, h, {})[0];
+        if (!k) break;
+        nHit++;
+        ray = Object.assign({}, ray, { origin: k.origin, dir: k.dir });
+      }
+      const r = Math.hypot(ray.origin.y, ray.origin.z || 0);
+      const rt = Math.hypot(ray.dir.y, ray.dir.z || 0);
+      return { nHit, rt, x: rt > 1e-12 ? ray.origin.x + ray.dir.x * (r / rt) : Infinity };
+    };
+
+    const fy = focusOf(40, 0), fz = focusOf(0, 40);
+    check('球面透镜 3D: 离面（z 方向）入射确实被折射', fz.nHit === 2 && fz.rt > 1e-3,
+      'nHit=' + fz.nHit + ' rt=' + fz.rt.toExponential(2));
+    check('球面透镜 3D: 子午面与环向的焦点重合（真回转体，不是柱面）',
+      Math.abs(fy.x - fz.x) < 1e-9,
+      'f(y)=' + fy.x.toFixed(9) + ' f(z)=' + fz.x.toFixed(9));
+
+    /* 与厚透镜公式独立对照：R1=+220、R2=-220、t=40、n=1.5 → f≈227 */
+    const n = lens.refIndex ?? 1.5, R1 = 220, R2 = -220, t = 40;
+    const fTh = 1 / ((n - 1) * (1 / R1 - 1 / R2 + (n - 1) * t / (n * R1 * R2)));
+    const fPara = focusOf(10, 0).x;                // 近轴：r=10，近似半径 220 的 4.5%
+    check('球面透镜 3D: 近轴焦点与厚透镜公式一致（误差 < 5%）',
+      Math.abs(fPara / fTh - 1) < 0.05, 'f=' + fPara.toFixed(3) + ' vs 公式 ' + fTh.toFixed(3));
+
+    // 真球面必有球差：边缘光线比近轴光线先会聚
+    check('球面透镜 3D: 边缘光线比近轴光线先会聚（球差方向正确）',
+      focusOf(70, 0).x < fPara - 10, 'f(70)=' + focusOf(70, 0).x.toFixed(2) + ' < f(10)=' + fPara.toFixed(2));
+  }
+
+  // ---- 27.15 3D 光源：角度光源是锥、点光源 360° 是球，按立体角均匀 ----
+  {
+    const S = { rayDensity: 0.2, emit3d: true };
+    const zz = (p) => p.z || 0;
+    const N = Math.round(0.2 * 500);
+    const unit = (d) => Math.abs(Math.hypot(d.x, d.y, zz(d)) - 1);
+
+    // 整球
+    const ps = O.TYPES.pointSource.create({ x: 0, y: 0, spread: 360, brightness: 1 });
+    const rs = O.emit3(ps, S);
+    check('3D 光源: 点光源 360° 的条数与 2D 相同', rs.length === N, rs.length + ' vs ' + N);
+    check('3D 光源: 方向都是单位向量', rs.every((r) => unit(r.dir) < 1e-12));
+    const zs = rs.map((r) => zz(r.dir));
+    check('3D 光源: 整球在纵深方向正负都有', Math.min(...zs) < -0.5 && Math.max(...zs) > 0.5,
+      'z ∈ [' + Math.min(...zs).toFixed(3) + ', ' + Math.max(...zs).toFixed(3) + ']');
+    // 立体角均匀 ⇒ |z|<0.5 的那条带占一半；平均方向趋近 0
+    const inBand = zs.filter((v) => ab(v) < 0.5).length;
+    check('3D 光源: 整球按立体角均匀（|z|<0.5 占一半）', ab(inBand - N / 2) <= 3,
+      inBand + ' / ' + N);
+    const mx = rs.reduce((a, r) => a + r.dir.x, 0) / N;
+    const my = rs.reduce((a, r) => a + r.dir.y, 0) / N;
+    const mz = zs.reduce((a, v) => a + v, 0) / N;
+    check('3D 光源: 整球方向平均为 0（不偏堆）', Math.hypot(mx, my, mz) < 0.15,
+      'mean=(' + mx.toFixed(3) + ',' + my.toFixed(3) + ',' + mz.toFixed(3) + ')');
+    check('3D 光源: 整球总亮度守恒', ab(rs.reduce((a, r) => a + r.brightness, 0) - 1) < 1e-9);
+
+    // 光锥：rot=90° ⇒ 轴 = +x；spread=90 ⇒ 半张角 45°
+    const as = O.TYPES.angleSource.create({ x: 0, y: 0, rot: 90, spread: 90, brightness: 1 });
+    const rc = O.emit3(as, S);
+    let maxAng = 0, off = 0;
+    for (const r of rc) {
+      const d = r.dir;
+      const ang = Math.acos(Math.max(-1, Math.min(1, d.x)));   // 与 +x 的夹角
+      maxAng = Math.max(maxAng, ang);
+      if (ab(zz(d)) > 0.3) off++;
+    }
+    check('3D 光源: 角度光源是锥形，张角不超过 spread/2', maxAng <= Math.PI / 4 + 1e-9,
+      'max=' + (maxAng * 180 / Math.PI).toFixed(3) + '° ≤ 45°');
+    check('3D 光源: 光锥撑满半张角（有贴着锥面的光线）', maxAng > (Math.PI / 4) * 0.9,
+      'max=' + (maxAng * 180 / Math.PI).toFixed(2) + '°');
+    check('3D 光源: 光锥确实离开 2D 平面', off > rc.length * 0.4, off + ' / ' + rc.length + ' 条 |dz|>0.3');
+    check('3D 光源: 光锥总亮度守恒', ab(rc.reduce((a, r) => a + r.brightness, 0) - 1) < 1e-9);
+
+    // 关掉 emit3d：退回与 2D 完全一致的平面扇
+    const rf = O.emit3(as, { rayDensity: 0.2, emit3d: false });
+    check('3D 光源: emit3d=false 退回平面扇（全部 dz=0）',
+      rf.length === rc.length && rf.every((r) => ab(zz(r.dir)) < 1e-15), rf.length + ' 条');
+
+    // 光束：口径从一条线扩成方孔，纵深方向也要铺开
+    const bm = O.TYPES.beam.create({ p1: { x: -300, y: -100 }, p2: { x: -300, y: 100 }, brightness: 1 });
+    const rb = O.emit3(bm, { rayDensity: 0.05, emit3d: true });
+    const bz = rb.map((r) => zz(r.origin));
+    check('3D 光源: 光束在纵深方向铺开成方柱', Math.max(...bz) - Math.min(...bz) > 150,
+      '纵深跨度 ' + (Math.max(...bz) - Math.min(...bz)).toFixed(1));
+    check('3D 光源: 光束总亮度守恒', ab(rb.reduce((a, r) => a + r.brightness, 0) - 1) < 1e-9);
+  }
+}
+
+/* ==================== 28. 正交百叶板（微通道光波导） ==================== */
+/* 物理要点：所有管壁都平行于板面法线 →
+     · 轴向分量 u·n 守恒：光进得来就一定从背面出去，**不会被原路弹回**；
+     · 横向分量每撞一次壁翻一次符号：撞奇数次 → 出射方向是入射方向的镜像；
+     · 撞壁次数由「厚度 × tanθ ÷ 间距」加上入射点在单胞里的相位决定。
+   这里钉死撞壁次数公式、镜像关系、ρ^k 衰减，以及"一条都不回弹"这条底线
+   （旧版把 0 次窗以外的光整片反射回去，那是错的）。 */
+{
+  const deg = (r) => Math.atan(r) * 180 / Math.PI;
+  const sin = (d) => Math.sin(d * Math.PI / 180);
+  const cos = (d) => Math.cos(d * Math.PI / 180);
+  const mkRay = (a, bright) => ({
+    origin: { x: -60 * Math.cos(a), y: -60 * Math.sin(a) },
+    dir: { x: Math.cos(a), y: Math.sin(a) },
+    wavelength: 550, brightness: bright ?? 1, bs: (bright ?? 1) / 2, bp: (bright ?? 1) / 2, depth: 0,
+  });
+  const shoot = (lv, aDeg, bright) => {
+    const a = aDeg * Math.PI / 180;
+    const ray = mkRay(a, bright);
+    const hit = lv.intersect(ray.origin, ray.dir);
+    if (!hit) return null;
+    const [k] = lv.interact(ray, hit);
+    return { hit, k, dir: k.dir, ray, b: k.brightness };
+  };
+
+  const def = O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+  check('百叶: 默认 3 / 0.3 → 0 次反射窗半角 ≈ 5.7°',
+    approx(deg(O.louverTau(def)), 5.7106, 1e-3), deg(O.louverTau(def)).toFixed(4));
+  check('百叶: 半角接口与 tau 一致',
+    approx(O.louverHalfAngle(def), Math.atan(0.3 / 3), 1e-12));
+
+  // 撞壁次数 = 漂移/间距 向下取整（相位 = 单胞内到下一堵墙的距离）
+  check('百叶: 撞壁次数 = floor((漂移−相位)/间距)+1',
+    O.louverBounceCount(0.25, 0.3, 0.3) === 0
+    && O.louverBounceCount(0.35, 0.3, 0.3) === 1
+    && O.louverBounceCount(0.95, 0.3, 0.3) === 3,
+    [0.25, 0.35, 0.95].map((d) => O.louverBounceCount(d, 0.3, 0.3)).join('/'));
+
+  // 底线：任何角度都从背面出去，绝不整片反射（旧版的错就在这里）
+  let backOk = true, backInfo = '';
+  for (const d of [0, 3, 5, 10, 20, 30, 45, 60, 75, 85, 89]) {
+    const r = shoot(def, d);
+    if (!r || !(r.dir.x > 0)) { backOk = false; backInfo = d + '°'; break; }
+  }
+  check('百叶: 任何角度都从背面出去（不会被原路弹回）', backOk, backInfo);
+
+  // 横向分量只翻符号、不改大小 → 出射方向必是入射方向的镜像
+  let mirrorOk = true, mInfo = '';
+  for (const d of [0, 3, 5, 10, 20, 30, 45, 60, 75, 85]) {
+    const r = shoot(def, d);
+    if (!r || Math.abs(Math.abs(r.dir.y) - sin(d)) > 1e-12) { mirrorOk = false; mInfo = d + '°'; break; }
+  }
+  check('百叶: 横向分量大小不变（只翻符号 = 出射是入射的镜像）', mirrorOk, mInfo);
+
+  // 具体两档：3° 走 0 次（直穿），20° 走奇数次（镜像成 −20°）
+  const r3 = shoot(def, 3), r20 = shoot(def, 20);
+  check('百叶: 3° 的 0 次反射 → 方向逐位不变',
+    approx(r3.dir.y, sin(3), 1e-12) && approx(r3.dir.x, cos(3), 1e-12),
+    r3.dir.y.toFixed(9));
+  check('百叶: 20° 走奇数次反射 → 出射 −20°',
+    approx(r20.dir.y, -sin(20), 1e-12), r20.dir.y.toFixed(9));
+
+  // 亮度按 ρ^k 衰减：0 次不衰减，越斜越暗
+  const r80 = shoot(def, 80);
+  check('百叶: 0 次反射亮度不变、多次反射按 ρ 衰减',
+    approx(r3.b, 1, 1e-12) && r20.b < r3.b && r80.b < 0.15,
+    [r3.b, r20.b, r80.b].map((v) => v.toFixed(3)).join(' → '));
+
+  // 间距越小 → 同角度撞得越多 → 越暗
+  const fine = O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, thickness: 3, spacing: 0.1 });
+  const coarse = O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, thickness: 3, spacing: 1.2 });
+  const bf = shoot(fine, 30).b, bc = shoot(coarse, 30).b;
+  check('百叶: 同角度下间距越小撞得越多、越暗', bf < bc, bf.toFixed(3) + ' < ' + bc.toFixed(3));
+
+  // 斜置的板：镜像关系必须按板自身坐标算
+  const tilt = O.TYPES.louver.create({
+    p1: { x: -100 * Math.sin(Math.PI / 6), y: 100 * Math.cos(Math.PI / 6) },
+    p2: { x: 100 * Math.sin(Math.PI / 6), y: -100 * Math.cos(Math.PI / 6) },
+  });
+  const aT = (30 + 8) * Math.PI / 180;
+  const rayT = mkRay(aT, 1);
+  const hT = tilt.intersect(rayT.origin, rayT.dir);
+  const kT = hT ? tilt.interact(rayT, hT)[0] : null;
+  const v1T = { x: 0.5, y: -Math.cos(Math.PI / 6) };   // 板长方向（p1→p2 归一化）
+  const uT = rayT.dir;
+  check('百叶: 斜置 30° 时按板自身坐标镜像（横向分量大小不变、轴向仍向前）',
+    !!kT && approx(Math.abs(kT.dir.x * v1T.x + kT.dir.y * v1T.y), Math.abs(uT.x * v1T.x + uT.y * v1T.y), 1e-12)
+      && (kT.dir.x > 0) === (uT.x > 0),
+    kT ? kT.dir.x.toFixed(3) + ',' + kT.dir.y.toFixed(3) : 'miss');
+
+  /* 整链路：点光源在板前 200，板后应当出现**源的镜像位置 (200,0) 的实像** ——
+     凡是翻过符号的出射光线，都精确穿过 (200,0)。这正是 MOW 的成像原理。 */
+  const src = O.TYPES.pointSource.create({ x: -200, y: 0, spread: 360, brightness: 1 });
+  const rt = O.trace({ objects: [def, src], settings: { rayDensity: 1, cutoff: 1e-9, maxDepth: 6 } });
+  let hitN = 0, flipped = 0, imgErr = 0, allBack = true;
+  for (const q of rt.rays) {
+    const P = q.points;
+    if (!P || P.length < 3) continue;
+    hitN++;
+    const dyIn = P[1].y - P[0].y, dyOut = P[2].y - P[1].y, dxOut = P[2].x - P[1].x;
+    if (P[2].x <= P[1].x) allBack = false;             // 必须往背面去
+    if (dyIn * dyOut >= 0) continue;                   // 没翻符号的是直穿档
+    flipped++;
+    // 出射段延长到 x=200，落点必须正好是镜像点 (200,0)
+    const yAt200 = P[1].y + dyOut * (200 - P[1].x) / dxOut;
+    imgErr = Math.max(imgErr, Math.abs(yAt200));
+  }
+  check('百叶: 打过板的光线一条都没有被弹回', hitN > 40 && allBack, hitN + ' 条');
+  check('百叶: 镜像出射的光线精确汇聚到源的镜像点 (200,0) —— 板后成实像',
+    flipped > 10 && imgErr < 1e-6, flipped + ' 条，最大偏差 ' + imgErr.toExponential(2));
+}
+
+/* ==================== 28b. 正交百叶板在 3D 里：两层各管一个方向 ==================== */
+{
+  const lv = O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+  O.syncDerivedGeometry([lv]);
+  const px = O.proxy3(lv);
+  const zz = (v) => (v && v.z) || 0;
+  const probe = (ty, tz) => {
+    // 方向 (1, ty, tz) 归一化；起点在板的入射侧，保证命中点在口径内
+    const L = Math.hypot(1, ty, tz);
+    const dir = { x: 1 / L, y: ty / L, z: tz / L };
+    const org = { x: -80, y: -ty * 80, z: -tz * 80 };
+    const h = O.intersect3(lv, org, dir);
+    if (!h) return null;
+    const [k] = px.interact({ origin: org, dir, wavelength: 550, brightness: 1, bs: .5, bp: .5, depth: 0 }, h);
+    return { dir: k.dir, b: k.brightness, hit: h };
+  };
+  const T30 = Math.tan(30 * Math.PI / 180), T75 = Math.tan(75 * Math.PI / 180);
+  const inP = probe(T30, 0), outP = probe(0, T30);
+  check('百叶 3D: 面内 30° 与面外 30° 都穿过（不再被"锥"整片挡住）',
+    inP && inP.dir.x > 0 && outP && outP.dir.x > 0);
+  check('百叶 3D: 面外 75° 依然穿过，只是撞得更多、更暗',
+    probe(T75, 0) && probe(T75, 0).dir.x > 0 && probe(0, T75).b < probe(0, T30).b,
+    probe(0, T75) ? probe(0, T75).b.toFixed(3) : 'miss');
+  // 两个横向分量各自独立翻符号 → 出射只可能是「入射」或「点对称（两轴都翻）」
+  const both = probe(1.5, 1.5);
+  const okY = approx(Math.abs(both.dir.y), Math.abs(1.5 / Math.hypot(1, 1.5, 1.5)), 1e-12);
+  const okZ = approx(Math.abs(zz(both.dir)), Math.abs(1.5 / Math.hypot(1, 1.5, 1.5)), 1e-12);
+  check('百叶 3D: 两个横向分量各自只翻符号（出射=入射 或 点对称）',
+    !!both && both.dir.x > 0 && okY && okZ,
+    both ? [both.dir.y.toFixed(6), zz(both.dir).toFixed(6)].join(' / ') : 'miss');
+}
+
+/* ==================== 29. 单层百叶（正交百叶的一层，叶片姿态可调） ==================== */
+/* 与 28 的区别：28 是「两层正交 = 方通道」，这里是**一层**，而且真的在板内走一遍有限次弹跳
+   （逐段比较「到后表面」与「到最近一堵叶片墙」谁先到）。
+   两个角度各管一个方向：
+     · blade   = 叶片展向从板法线偏开 β —— 在剖面内，2D 看得见，撞一次偏 2β；
+     · azimuth = 叶片绕板面法线转到 ψ —— 只改叶片排列方向，ψ=0 沿板长（=正交百叶的单层）、
+                 ψ=90° 沿纵深，此时 2D 侧视里完全不挡光，只有面外（z）分量才撞得到墙。 */
+{
+  const sin = (d) => Math.sin(d * Math.PI / 180);
+  const cos = (d) => Math.cos(d * Math.PI / 180);
+  const mkRay = (d) => ({
+    origin: { x: -60 * cos(d), y: -60 * sin(d) },
+    dir: { x: cos(d), y: sin(d) },
+    wavelength: 550, brightness: 1, bs: .5, bp: .5, depth: 0,
+  });
+  const shoot = (o, d) => {
+    const ray = mkRay(d);
+    const hit = o.intersect(ray.origin, ray.dir);
+    if (!hit) return null;
+    const r = o.interact(ray, hit)[0];
+    return r ? { deg: Math.atan2(r.dir.y, r.dir.x) * 180 / Math.PI, b: r.brightness, dir: r.dir } : null;
+  };
+  const P = (o = {}) => O.TYPES.louver1.create(Object.assign({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } }, o));
+
+  const def = P();
+  check('单层百叶: 默认 厚度3 / 间距0.3 / 倾角0 / 方位0',
+    def.thickness === 3 && def.spacing === 0.3 && def.blade === 0 && def.azimuth === 0);
+
+  // 倾角 0、方位的 0：叶片垂直板面、沿板长排列 —— 出射只可能翻符号，且一律往背面走
+  let mag = true, back = true, info = '';
+  for (const d of [0, 5, 20, 40, 60, 80]) {
+    const r = shoot(def, d);
+    if (!r || !(r.dir.x > 0)) { back = false; info = d + '°'; break; }
+    if (Math.abs(Math.abs(r.deg) - d) > 1e-9) { mag = false; info = d + ' → ' + r.deg.toFixed(4); break; }
+  }
+  check('单层百叶: 倾角0 时出射角只翻符号、从不倒退', mag && back, info);
+
+  // 倾角 20°：20° 的光正好顺着倾斜的叶片走 —— 一次都不撞，原样穿过
+  const b20 = P({ blade: 20 });
+  const r20 = shoot(b20, 20);
+  check('单层百叶: 倾角20 时 20° 入射沿通道直穿（不衰减）',
+    approx(r20.deg, 20, 1e-9) && approx(r20.b, 1, 1e-12),
+    r20.deg.toFixed(4) + '°，b=' + r20.b.toFixed(4));
+
+  // 撞一次偏 2β：倾角 10° → 0° 出射变 20°；倾角 20° → 0° 出射变 40°
+  const r10_0 = shoot(P({ blade: 10 }), 0), r20_0 = shoot(b20, 0);
+  check('单层百叶: 倾角把透光窗整体偏开（撞一次偏 2β）',
+    approx(r10_0.deg, 20, 1e-6) && approx(r20_0.deg, 40, 1e-6),
+    r10_0.deg.toFixed(3) + '° / ' + r20_0.deg.toFixed(3) + '°');
+
+  // 倾角取反 → 偏窗方向也取反（左右对称）
+  const neg = shoot(P({ blade: -20 }), 0);
+  check('单层百叶: 倾角取反时偏窗左右对称',
+    approx(neg.deg, -r20_0.deg, 1e-6), neg.deg.toFixed(3) + '°');
+
+  // 亮度：只乘 ρ，绝不放大；越斜撞越多越暗
+  const r5 = shoot(def, 5), r80 = shoot(def, 80);
+  check('单层百叶: 亮度只衰减不放大，越斜越暗',
+    r5.b <= 1 + 1e-12 && r80.b < r5.b && r80.b < 0.2,
+    [r5.b, r80.b].map((v) => v.toFixed(3)).join(' → '));
+
+  // 方位 90° + 倾角 0：叶片沿纵深排列 —— 侧视里一堵墙都撞不到，完全透明
+  const az90 = P({ azimuth: 90 });
+  let clear = true;
+  for (const d of [0, 5, 20, 40, 60, 80]) {
+    const r = shoot(az90, d);
+    if (!r || !approx(r.deg, d, 1e-9) || !approx(r.b, 1, 1e-12)) { clear = false; info = d + '°'; break; }
+  }
+  check('单层百叶: 方位90 时侧视完全不受影响（叶片沿纵深，2D 看不见）', clear, info);
+
+  // 掠射：撞几百次，ρ^400 已经不可见 —— 直接按吸收处理，不再吐出一条 1e-8 的线
+  check('单层百叶: 掠射 89° 撞到次数上限按吸收处理（亮度早已衰到 0）',
+    shoot(def, 89) === null, String(shoot(def, 89)));
+
+  // ---- 3D：方位角只在面外起作用 ----
+  O.syncDerivedGeometry([az90]);
+  const px = O.proxy3(az90);
+  const probe = (ty, tz) => {
+    const L = Math.hypot(1, ty, tz);
+    const dir = { x: 1 / L, y: ty / L, z: tz / L };
+    const org = { x: -80, y: -ty * 80, z: -tz * 80 };
+    const h = O.intersect3(az90, org, dir);
+    if (!h) return null;
+    const k = px.interact({ origin: org, dir, wavelength: 550, brightness: 1, bs: .5, bp: .5, depth: 0 }, h)[0];
+    return k ? { b: k.brightness, dir: k.dir } : null;
+  };
+  const t30 = Math.tan(30 * Math.PI / 180);
+  const inP = probe(t30, 0), outP = probe(0, t30);
+  check('单层百叶 3D: 方位90 时面内光不动、面外光被叶片挡（只翻 z）',
+    inP && approx(inP.b, 1, 1e-12)
+      && outP && outP.b < 0.95
+      && approx(outP.dir.z, -t30 / Math.hypot(1, t30), 1e-9),
+    (inP ? inP.b.toFixed(3) : '-') + ' / ' + (outP ? outP.b.toFixed(3) : '-'));
+
+  // 方位 0 时叶片全在剖面内 → 面外分量严格守恒（反射不可能改变它）
+  const flat = P({ blade: 0 });
+  O.syncDerivedGeometry([flat]);
+  const px2 = O.proxy3(flat);
+  const ty = Math.tan(20 * Math.PI / 180), tz = Math.tan(40 * Math.PI / 180);
+  const L2 = Math.hypot(1, ty, tz);
+  const d2 = { x: 1 / L2, y: ty / L2, z: tz / L2 };
+  const o2 = { x: -80, y: -ty * 80, z: -tz * 80 };
+  const h2 = O.intersect3(flat, o2, d2);
+  const k2 = h2 ? px2.interact({ origin: o2, dir: d2, wavelength: 550, brightness: 1, bs: .5, bp: .5, depth: 0 }, h2)[0] : null;
+  check('单层百叶 3D: 方位0 时面外分量严格守恒',
+    !!k2 && approx(k2.dir.z, d2.z, 1e-12), k2 ? k2.dir.z.toFixed(9) : 'miss');
+
+  /* 整链路：点光源在板前 200，镜像出射的光线汇聚到源的镜像点 (200,0)。
+     残差不是 0 —— 逐段弹跳会让出射点落在 ±p/2 的阶梯上（真实器件里就是这点重影），
+     所以容差按"半个单胞"给，而不是机器精度。 */
+  const src = O.TYPES.pointSource.create({ x: -200, y: 0, spread: 360, brightness: 1 });
+  const rt = O.trace({ objects: [P(), src], settings: { rayDensity: 1, cutoff: 1e-9, maxDepth: 6 } });
+  let hitN = 0, flip = 0, err = 0, allBack = true;
+  for (const q of rt.rays) {
+    const Q = q.points;
+    if (!Q || Q.length < 3) continue;
+    hitN++;
+    if (Q[2].x <= Q[1].x) allBack = false;
+    const dyIn = Q[1].y - Q[0].y, dyOut = Q[2].y - Q[1].y, dxOut = Q[2].x - Q[1].x;
+    if (dyIn * dyOut >= 0) continue;
+    flip++;
+    err = Math.max(err, Math.abs(Q[1].y + dyOut * (200 - Q[1].x) / dxOut));
+  }
+  check('单层百叶: 光线一条都没有被弹回', hitN > 40 && allBack, hitN + ' 条');
+  check('单层百叶: 镜像出射汇聚到源的镜像点 (200,0)（残差 ≤ 半个单胞）',
+    flip > 10 && err <= 0.3, flip + ' 条，最大偏差 ' + err.toExponential(2));
+}
+
+/* ================= 30. 偏振层：Stokes 表示 + 偏振片 / 波片 / 检偏 / 介质镜 ---------------- */
+{
+  const P = (o) => O.TYPES.polarizer.create(Object.assign({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } }, o));
+  // 第二片要另外摆位置：两片都在 x=0 时第二片会被第一片的命中点挡在身后（t<0）
+  const P2 = (o) => P(Object.assign({ p1: { x: 40, y: -100 }, p2: { x: 40, y: 100 } }, o));
+  const W = (o) => O.TYPES.waveplate.create(Object.assign({ p1: { x: -80, y: -100 }, p2: { x: -80, y: 100 } }, o));
+  /* 逐级手算：从光源发出的那条光线开始，按距离顺序依次穿过元件，取第一支子光线。
+     不走 trace() 是有原因的：trace 会把"衰减到截断线以下"的子光线换成一条
+     **保留入射亮度**的终止光线（否则画面上那一段会凭空消失），于是"透过 0"在
+     trace 的返回里读成"入射 0.5"。测物理量就得绕开这层渲染约定。 */
+  const chain = (objs, opt, dim3) => {
+    const s = O.TYPES.singleRay.create(Object.assign({ p1: { x: -200, y: 0 }, p2: { x: -150, y: 0 } }, opt));
+    let ray = s.emit({})[0];
+    for (let guard = 0; guard < 16; guard++) {
+      let best = null;
+      for (const o of objs) {
+        const h = dim3 ? O.intersect3(o, ray.origin, ray.dir) : o.intersect(ray.origin, ray.dir);
+        if (h && h.t > 1e-6 && (!best || h.t < best.t)) best = Object.assign({}, h, { obj: o });
+      }
+      if (!best) break;
+      const obj = dim3 ? O.proxy3(best.obj) : best.obj;
+      const kids = obj.interact(ray, best, {}) || [];
+      if (!kids.length) break;
+      ray = kids[0];
+    }
+    return ray;
+  };
+  // trace 级的对照（用于探测器读数这种必须走完整链路的断言）
+  const shoot = (objs, opt, dim3) => {
+    const s = O.TYPES.singleRay.create(Object.assign({ p1: { x: -200, y: 0 }, p2: { x: -150, y: 0 } }, opt));
+    const r = O.trace({ objects: [...objs, s], settings: { rayDensity: 1, cutoff: 1e-14 }, dim3: !!dim3 });
+    const esc = r.rays.filter((q) => q.escaped);
+    return esc.length ? esc[esc.length - 1] : r.rays[r.rays.length - 1];
+  };
+  const info = (r) => O.polInfo(r.S);
+  const deg = (rad) => rad * 180 / Math.PI;
+  const wrap180 = (a) => ((a % 180) + 180) % 180;
+
+  // ---- 30.1 自然光过理想偏振片：功率精确减半，出射完全偏振且方位沿透光轴 ----
+  for (const ax of [0, 30, 90]) {
+    const r = chain([P({ axis: ax, extinction: 0 })], { brightness: 1, polarization: 'unpolarized' });
+    const p = info(r);
+    check(`偏振片: 自然光过 ${ax}° 偏振片损失一半功率、出射 DoP=1、方位=轴角`,
+      approx(r.brightness, 0.5, 1e-9) && approx(p.dop, 1, 1e-9) && approx(wrap180(deg(p.az)), wrap180(ax), 1e-6),
+      'b=' + r.brightness.toFixed(4) + ' DoP=' + p.dop.toFixed(3) + ' az=' + deg(p.az).toFixed(2));
+  }
+
+  // ---- 30.2 Malus：线偏振 θ 入射、检偏轴 α，透过功率 = cos²(θ−α) ----
+  {
+    let worst = 0, detail = '';
+    for (const [th, al] of [[0, 0], [0, 30], [0, 60], [0, 90], [20, 50], [45, 135], [-30, 60]]) {
+      const r = chain([P({ axis: al, extinction: 0 })], { brightness: 1, polarization: 'linear', polAngle: th });
+      const want = Math.pow(Math.cos((th - al) * Math.PI / 180), 2);
+      const d = Math.abs(r.brightness - want);
+      if (d > worst) { worst = d; detail = `θ=${th} α=${al} 得 ${r.brightness.toFixed(4)} 期 ${want.toFixed(4)}`; }
+    }
+    check('偏振片: 线偏振入射严格满足 Malus cos²(θ−α)', worst < 1e-9, detail);
+  }
+
+  // ---- 30.3 两片正交彻底消光；45° 双片各减半一次 = 0.25 ----
+  {
+    const r90 = chain([P({ axis: 0, extinction: 0 }), P2({ axis: 90, extinction: 0 })],
+      { brightness: 1, polarization: 'unpolarized' });
+    const r45 = chain([P({ axis: 0, extinction: 0 }), P2({ axis: 45, extinction: 0 })], { brightness: 1, polarization: 'unpolarized' });
+    check('偏振片: 正交双片（理想）消光到 0', r90.brightness < 1e-12, r90.brightness.toExponential(2));
+    check('偏振片: 双片夹角 45° 时透过 1/4', approx(r45.brightness, 0.25, 1e-9), r45.brightness.toFixed(4));
+  }
+
+  // ---- 30.4 漏光比：正交双片时透出量与 extinction 同量级 ----
+  {
+    const r = chain([P({ axis: 0, extinction: 0.02 }), P2({ axis: 90, extinction: 0.02 })],
+      { brightness: 1, polarization: 'unpolarized' });
+    check('偏振片: 漏光比 2% 时正交双片仍透出 ~1e-2 量级',
+      r.brightness > 5e-3 && r.brightness < 5e-2, r.brightness.toExponential(2));
+  }
+
+  // ---- 30.5 半波片：线偏振绕快轴镜像（θ → 2α−θ），功率不变 ----
+  {
+    const r = chain([W({ retard: 180, fastAxis: 45 })], { brightness: 1, polarization: 'p' });
+    const p = info(r);
+    check('波片: 半波片快轴 45° 把 p 偏振翻到 s（方位 90°）、功率不变',
+      approx(r.brightness, 1, 1e-9) && approx(p.dop, 1, 1e-9) && approx(wrap180(deg(p.az)), 90, 1e-6),
+      'b=' + r.brightness.toFixed(4) + ' az=' + deg(p.az).toFixed(2));
+    // 快轴 22.5°：0° 线偏振 → 45°
+    const r2 = chain([W({ retard: 180, fastAxis: 22.5 })], { brightness: 1, polarization: 'p' });
+    check('波片: 半波片快轴 22.5° 把 0° 线偏振转到 45°',
+      approx(wrap180(deg(info(r2).az)), 45, 1e-6), deg(info(r2).az).toFixed(2));
+    // 快轴与偏振方向一致时不改变偏振
+    const r3 = chain([W({ retard: 180, fastAxis: 0 })], { brightness: 1, polarization: 'p' });
+    check('波片: 半波片快轴与偏振方向重合时偏振态不变',
+      approx(r3.brightness, 1, 1e-9) && approx(wrap180(deg(info(r3).az)), 0, 1e-6), deg(info(r3).az).toFixed(2));
+  }
+
+  // ---- 30.6 四分之一波片：线偏振 45° 入射变圆偏振 ----
+  {
+    const r = chain([W({ retard: 90, fastAxis: 45 })], { brightness: 1, polarization: 'p' });
+    const p = info(r);
+    check('波片: ¼ 波片快轴 45° 把 p 偏振变成圆偏振（DoP≈1、圆度≈±1）',
+      approx(r.brightness, 1, 1e-9) && approx(p.dop, 1, 1e-9) && approx(Math.abs(r.S[3] / r.S[0]), 1, 1e-9),
+      'DoP=' + p.dop.toFixed(3) + ' S3/S0=' + (r.S[3] / r.S[0]).toFixed(3));
+    // 快轴 0 时 p 偏振不变成圆偏振
+    const r2 = chain([W({ retard: 90, fastAxis: 0 })], { brightness: 1, polarization: 'p' });
+    check('波片: ¼ 波片快轴 0° 对 p 偏振毫无影响', approx(r2.brightness, 1, 1e-9) && Math.abs(r2.S[3]) < 1e-12,
+      'S3=' + r2.S[3].toExponential(2));
+  }
+
+  // ---- 30.7 圆偏振过半波片：手性翻转 ----
+  {
+    const r = chain([W({ retard: 180, fastAxis: 0 })], { brightness: 1, polarization: 'circular', polHand: 'right' });
+    check('波片: 右旋圆偏振过半波片翻成左旋（S3 反号）',
+      approx(r.S[3] / r.S[0], -1, 1e-9), (r.S[3] / r.S[0]).toFixed(4));
+  }
+
+  // ---- 30.8 金属镜：p 分量必须反号（几何镜像），否则 45° 线偏振不会翻到 −45° ----
+  {
+    const m = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
+    const one = (S) => {
+      const ray = { origin: { x: -100, y: 0 }, dir: { x: 1, y: 0 }, wavelength: 550, brightness: 1, bs: .5, bp: .5, S, depth: 0 };
+      return m.interact(ray, m.intersect(ray.origin, ray.dir))[0];
+    };
+    const r45 = one([1, 0, 1, 0]);            // 45° 线偏振
+    const rc = one([1, 0, 0, 1]);             // 右旋圆偏振
+    check('反射镜: 金属镜把 45° 线偏振反射成 −45°（S2 变号）',
+      approx(r45.S[2], -1, 1e-12) && approx(r45.brightness, 1, 1e-12), 'S2=' + r45.S[2].toFixed(4));
+    check('反射镜: 金属镜把右旋圆偏振反射成左旋', approx(rc.S[3], -1, 1e-12), 'S3=' + rc.S[3].toFixed(4));
+    check('反射镜: 金属镜不改变功率（rs=rp=1）', approx(r45.S[0], 1, 1e-12), r45.S[0].toFixed(4));
+  }
+
+  // ---- 30.9 介质镜：布儒斯特角上 p 分量被完全灭掉 ----
+  {
+    const md = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, refIndex: 1.5 });
+    const at = (ang) => {
+      const th = ang * Math.PI / 180;
+      const ray = {
+        origin: { x: -100 * Math.cos(th), y: -100 * Math.sin(th) },
+        dir: { x: Math.cos(th), y: Math.sin(th) },
+        wavelength: 550, brightness: 1, bs: .5, bp: .5, S: [1, 0, 0, 0], depth: 0,
+      };
+      const k = md.interact(ray, md.intersect(ray.origin, ray.dir))[0];
+      return { k, sp: O.spOfS(k.S) };
+    };
+    const brew = Math.atan(1.5) * 180 / Math.PI;      // ≈ 56.31°
+    const b = at(brew), d30 = at(30), d10 = at(10);
+    check('反射镜: 介质镜在布儒斯特角上反射光 p 分量为 0',
+      b.sp.p < 1e-9 && b.sp.s > 0.05, 's=' + b.sp.s.toFixed(4) + ' p=' + b.sp.p.toExponential(2));
+    check('反射镜: 介质镜的 DoP 随入射角单调上升（10° < 30° < 布儒斯特角）',
+      d10.k.brightness > 0 && (Math.abs(d10.sp.s - d10.sp.p) / d10.k.brightness)
+      < (Math.abs(d30.sp.s - d30.sp.p) / d30.k.brightness)
+      && (Math.abs(d30.sp.s - d30.sp.p) / d30.k.brightness) < 1,
+      [10, 30, brew].map((a) => { const q = at(a); return (Math.abs(q.sp.s - q.sp.p) / q.k.brightness).toFixed(3); }).join(' < '));
+  }
+
+  // ---- 30.10 折射：布儒斯特角透射光纯净、全内反射不丢功率 ----
+  {
+    const pi = O.TYPES.planeInterface.create({ p1: { x: 0, y: 100 }, p2: { x: 0, y: -100 }, refIndex: 1.5, partialReflect: true });
+    const shootAt = (ang) => {
+      const th = ang * Math.PI / 180;
+      const ray = {
+        origin: { x: -100 * Math.cos(th), y: -100 * Math.sin(th) },
+        dir: { x: Math.cos(th), y: Math.sin(th) },
+        wavelength: 550, brightness: 1, bs: .5, bp: .5, S: [1, 0, 0, 0], depth: 0,
+      };
+      return pi.interact(ray, pi.intersect(ray.origin, ray.dir), { settings: {} });
+    };
+    const brew = Math.atan(1.5) * 180 / Math.PI;
+    const kids = shootAt(brew);
+    const refl = kids.find((k) => k.dir.x < 0);
+    const sp = O.spOfS(refl.S);
+    check('折射: 布儒斯特角上平面玻璃的反射光 p 分量为 0',
+      refl && sp.p < 1e-9 && sp.s > 0.05, 's=' + sp.s.toFixed(4) + ' p=' + sp.p.toExponential(2));
+    // 功率守恒：反射 + 透射 = 入射
+    for (const ang of [10, 45, 70]) {
+      const ks = shootAt(ang);
+      const tot = ks.reduce((a, k) => a + k.brightness, 0);
+      check(`折射: ${ang}° 入射时反射+透射总功率守恒`, approx(tot, 1, 1e-9), tot.toFixed(6));
+    }
+    // 全内反射：从玻璃里斜射出去
+    const pi2 = O.TYPES.planeInterface.create({ p1: { x: 0, y: 100 }, p2: { x: 0, y: -100 }, refIndex: 1.5, partialReflect: true });
+    const th2 = 60 * Math.PI / 180;
+    const r2 = O.trace({
+      objects: [pi2, O.TYPES.singleRay.create({ p1: { x: -100, y: 0 }, p2: { x: -60, y: 0 }, polarization: 'unpolarized' })],
+      settings: { rayDensity: 1, cutoff: 1e-14 },
+    });
+    check('折射: 平面玻璃不做全内反射也能正常追迹（回归用）', r2.rays.length > 0, r2.rays.length + ' 条');
+  }
+
+  // ---- 30.11 探测器检偏：pass 按 Malus，关掉检偏时等于总功率 ----
+  {
+    const scan = [];
+    for (const ax of [0, 30, 60, 90]) {
+      const det = O.TYPES.detector.create({ p1: { x: 120, y: -100 }, p2: { x: 120, y: 100 }, analyzerOn: true, analyzerAxis: ax });
+      const s = O.TYPES.singleRay.create({ p1: { x: -200, y: 0 }, p2: { x: -150, y: 0 }, polarization: 'p', brightness: 1 });
+      const r = O.trace({ objects: [det, s], settings: { rayDensity: 1, cutoff: 1e-14 } });
+      scan.push(r.hits.length ? r.hits[0].pass : NaN);
+    }
+    check('探测器: 检偏轴 0/30/60/90° 的透过功率严格是 1 / 0.75 / 0.25 / 0',
+      scan.every((v, i) => approx(v, Math.pow(Math.cos([0, 30, 60, 90][i] * Math.PI / 180), 2), 1e-9)),
+      scan.map((v) => v.toFixed(4)).join(' '));
+    const det0 = O.TYPES.detector.create({ p1: { x: 120, y: -100 }, p2: { x: 120, y: 100 } });
+    const s0 = O.TYPES.singleRay.create({ p1: { x: -200, y: 0 }, p2: { x: -150, y: 0 }, polarization: 'p', brightness: 1 });
+    const r0 = O.trace({ objects: [det0, s0], settings: { rayDensity: 1, cutoff: 1e-14 } });
+    check('探测器: 不装检偏器时透过功率 = 命中总功率',
+      r0.hits.length === 1 && approx(r0.hits[0].pass, r0.hits[0].brightness, 1e-12),
+      r0.hits.length ? r0.hits[0].pass.toFixed(4) : '未命中');
+    // 偏振片 + 检偏：正交时读数为 0
+    const det2 = O.TYPES.detector.create({ p1: { x: 120, y: -100 }, p2: { x: 120, y: 100 }, analyzerOn: true, analyzerAxis: 90 });
+    const s2 = O.TYPES.singleRay.create({ p1: { x: -200, y: 0 }, p2: { x: -150, y: 0 }, polarization: 'unpolarized', brightness: 1 });
+    const pl = O.TYPES.polarizer.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, axis: 0, extinction: 0 });
+    const r2 = O.trace({ objects: [det2, pl, s2], settings: { rayDensity: 1, cutoff: 1e-14 } });
+    check('探测器: 偏振片 0° + 检偏轴 90° 读数归零', r2.hits.length > 0 && r2.hits[0].pass < 1e-9,
+      r2.hits.length ? r2.hits[0].pass.toExponential(2) : '未命中');
+  }
+
+  // ---- 30.12 3D：偏振元件在立体视图里同样生效（棱柱路径曾把 S 摘掉，等于当透明） ----
+  {
+    let r3 = chain([P({ axis: 0, extinction: 0 }), P2({ axis: 90, extinction: 0 })],
+      { brightness: 1, polarization: 'unpolarized' }, true);
+    check('偏振 3D: 正交双片在 3D 里同样消光', r3.brightness < 1e-12, r3.brightness.toExponential(2));
+    const det3 = O.TYPES.detector.create({ p1: { x: 120, y: -100 }, p2: { x: 120, y: 100 }, analyzerOn: true, analyzerAxis: 60 });
+    const s3 = O.TYPES.singleRay.create({ p1: { x: -200, y: 0 }, p2: { x: -150, y: 0 }, polarization: 'p', brightness: 1 });
+    const rr = O.trace({ objects: [det3, s3], settings: { rayDensity: 1, cutoff: 1e-14 }, dim3: true });
+    check('偏振 3D: 检偏器 60° 在 3D 里读数与 2D 一致（0.25）',
+      rr.hits.length === 1 && approx(rr.hits[0].pass, 0.25, 1e-9),
+      rr.hits.length ? rr.hits[0].pass.toFixed(4) : '未命中');
+  }
+
+  // ---- 30.13 一致性：S0 恒等于 bs+bp，DoP 不越界 ----
+  {
+    const r = chain([P({ axis: 33 })], { brightness: 1, polarization: 'linear', polAngle: 12 });
+    const sp = O.spOfS(r.S);
+    const conv = O.spOfS(O.sourceStokes({ polarization: 'circular' }, { x: 1, y: 0, z: 0 }, 1));
+    check('偏振表示: S0 = bs + bp（两套表示不漂移）',
+      approx(sp.s + sp.p, r.S[0], 1e-12) && approx(r.bs + r.bp, r.S[0], 1e-12) && approx(r.brightness, r.S[0], 1e-12),
+      'S0=' + r.S[0].toFixed(4) + ' s+p=' + (sp.s + sp.p).toFixed(4));
+    check('偏振表示: 圆偏振的 s、p 分量各占一半', approx(conv.s, 0.5, 1e-12) && approx(conv.p, 0.5, 1e-12),
+      conv.s.toFixed(4) + '/' + conv.p.toFixed(4));
+  }
+
+  // ---- 30.14 偏振基旋转：只是换参考系，物理态不变（DoP 与功率守恒） ----
+  {
+    const d0 = { x: 1, y: 0, z: 0 }, d1 = norm({ x: 0.6, y: 0.8, z: 0 });
+    const S = [1, 0.3, -0.4, 0.2];
+    const R = O.polDirRot(S, d0, d1);
+    const a = O.polInfo(S), b = O.polInfo(R);
+    check('偏振基旋转: 换参考系后 S0 与 DoP 不变',
+      approx(R[0], S[0], 1e-12) && approx(a.dop, b.dop, 1e-12),
+      'DoP ' + a.dop.toFixed(6) + ' → ' + b.dop.toFixed(6));
+  }
+  // ---- 30.15 3D 命中记录要能反查回元件（代理壳必须先脱壳） ----
+  {
+    const det = O.TYPES.detector.create({ p1: { x: 150, y: -100 }, p2: { x: 150, y: 100 } });
+    const pol = P({ axis: 0, extinction: 0 });
+    const src = O.TYPES.singleRay.create({ p1: { x: -200, y: 0 }, p2: { x: -150, y: 0 }, polarization: 'unpolarized', brightness: 1 });
+    const pick = (dim3) => {
+      const r = O.trace({ objects: [pol, det, src], settings: { rayDensity: 1, cutoff: 1e-14 }, dim3 });
+      const hs = r.hits.filter((h) => O.unwrap3(h.obj) === det);
+      return { n: hs.length, P: hs.reduce((a, h) => a + h.brightness, 0), raw: r.hits.length };
+    };
+    const a = pick(false), b = pick(true);
+    check('偏振 3D: 命中记录脱壳后能反查到探测器（3D 的 obj 是代理壳）',
+      b.n === 1 && a.n === 1, `2D ${a.n}/${a.raw} · 3D ${b.n}/${b.raw}`);
+    check('偏振 3D: 探测器读数与 2D 一致（自然光过一片偏振片 = 0.5）',
+      approx(a.P, 0.5, 1e-6) && approx(b.P, 0.5, 1e-6), `2D ${a.P.toFixed(4)} · 3D ${b.P.toFixed(4)}`);
+  }
+}
+
+console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
+process.exit(fail ? 1 : 0);

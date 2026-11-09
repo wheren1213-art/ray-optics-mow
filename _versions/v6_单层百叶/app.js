@@ -1,0 +1,3394 @@
+/* app.js — 光线追踪模拟器交互界面（依赖 optics.js 提供的 Optics 全局）
+ * 工具栏分类与原版 ray-optics 一致：光源 / 镜 / 玻璃 / 阻挡 / 其他，
+ * 各类内用分隔线分组，低频工具收进"更多"折叠区。
+ */
+(function () {
+  'use strict';
+  const O = window.Optics;
+  const TYPES = O.TYPES;
+
+  /* ============================ 全局状态 ============================ */
+  const state = {
+    objects: [],
+    settings: {
+      mode: 'rays',            // rays | extended | images | observer
+      theme: 'dark',           // dark | light（画布配色）
+      observer: null,          // 观察者瞳孔 {x, y, r}，首次切到 observer 模式时创建
+      // 与原版一致：光线/延长线模式与成像模式各记一份密度。
+      // 成像模式需要密（1.0 ≈ 500 条）才能把像点画实，光线模式稀才不糊。
+      rayModeDensity: 0.1,
+      imageModeDensity: 1,
+      rayDensity: 0.1,          // 当前模式的密度，渲染前由 activeDensity() 同步
+      simulateColors: false,
+      // 正确亮度：颜色累加走浮点光层（加法混合 + 色调映射），而不是逐条 alpha 叠加。
+      // 关闭时 colorMode 恒为 'default'，用 8 位画布叠加。
+      correctBrightness: false,
+      colorMode: 'default',     // default | linear | linearRGB | reinhard | colorizedIntensity
+      defaultWavelength: 550,
+      cutoff: 1e-6,            // 亮度截断（原版 rayPowerCutoff 默认 1e-6）
+      maxDepth: 40,
+      maxRays: 20000,
+      showGrid: true,
+      /* 3D 光源：开启时点光源/角度光源发**光锥**（spread=360 则是整球），
+         关掉则退回「平面扇」——光扇与 2D 逐点一致，用于对照。
+         注意 3D 视图里把网格画成水平参考面，与这里的开关无关。 */
+      emit3d: true,
+      // 视图层级：2d 是 z=0 平面上的正交视图，3d 是同一场景的透视观察。
+      // 两者读同一份 objects / 同一个引擎，3D 只换渲染与相机。
+      view: '2d',
+    },
+    cam: { x: -50, y: 0, scale: 1 },
+    tool: 'select',
+    selected: null,      // 单选时的元件（多选时为 null）
+    selection: [],       // 当前选中的全部元件
+    hover: null,
+    pending: null, // {obj, type}
+    drag: null,
+    box: null,     // 2D 框选：{ a, b, base }（世界坐标）
+    box3: null,    // 3D 框选：{ a, b, base }（屏幕坐标，3D 里没有"世界坐标"可用）
+    scope: {},     // 表达式作用域（模块参数 / 变量将来注入这里）
+  };
+
+  const CATS = [
+    ['lightSource', '光源'],
+    ['mirror', '反射镜'],
+    ['glass', '玻璃/透镜'],
+    ['blocker', '阻挡'],
+    ['other', '其他'],
+  ];
+
+  /* ============================ 主题 ============================
+     画布配色全部集中在 THEMES 里，绘制代码只取语义键（T()），不再写死颜色。
+     光线类用 [r,g,b] 数值（0..1）：正确亮度模式要把颜色送进浮点光层做加法，
+     元件类用 CSS 字符串（直接交给 canvas）。
+     `colorScale` 用于按波长着色：浅色底上原始光谱色（黄/青）几乎不可见，整体压暗。 */
+  const THEMES = {
+    dark: {
+      label: '深色',
+      canvasBg: '#05070a',
+      grid: 'rgba(120,150,190,0.10)',
+      gridAxis: 'rgba(130,170,220,0.30)',
+      colorScale: 1,
+      // 光线
+      ray: [1, 0.82, 0.31],
+      extendedRay: [1, 0.54, 0.12],
+      forwardExtendedRay: [0.56, 0.56, 0.56],
+      observedRay: [0.43, 0.63, 1],
+      realImage: [1, 1, 0.5],
+      virtualImage: [1, 0.62, 0.25],
+      virtualObject: [0.54, 0.54, 0.54],
+      // 元件
+      source: '#ffd166',
+      sourceLine: 'rgba(255,209,102,0.9)',
+      sourceFaint: 'rgba(255,209,102,0.35)',
+      guide: '#ffd166',
+      guideFaint: 'rgba(255,209,102,0.5)',
+      guideDimmer: 'rgba(255,209,102,0.25)',
+      mirror: '#c8d2df',
+      ideal: '#78b4ff',
+      idealBody: 'rgba(120,180,255,0.5)',
+      sourceDir: '#ff5d5d',        // 方向点（原版是纯红，与发光点区分只靠大小）
+      glassRGB: [0.47, 0.71, 1],
+      glass: 'rgba(120,180,255,0.95)',
+      glassFill: 'rgba(120,180,255,0.16)',
+      glassAxis: 'rgba(120,180,255,0.30)',
+      curveMirror: '#9aa8bd',
+      blocker: '#9aa8bd',
+      blockerFill: 'rgba(154,168,189,0.22)',
+      dim: '#8a99ad',
+      teal: '#2dd4bf',
+      purple: '#a78bfa',
+      green: '#34d399',
+      text: '#e6edf3',
+      textSoft: '#a9b6c7',
+      warn: '#ffb020',
+      // 交互
+      select: '#ff4d6d',
+      selectFill: 'rgba(255,77,109,0.28)',
+      selectDim: 'rgba(255,77,109,0.55)',
+      hover: '#6fb4ff',
+      hoverFill: 'rgba(111,180,255,0.22)',
+      handle: '#ffd166',
+      handleInk: '#ffffff',
+      handleFill: 'rgba(5,7,10,0.92)',
+      boxFill: 'rgba(77,157,255,0.12)',
+      boxLine: 'rgba(111,180,255,0.9)',
+    },
+    light: {
+      label: '浅色',
+      canvasBg: '#f6f8fb',
+      grid: 'rgba(60,90,130,0.13)',
+      gridAxis: 'rgba(50,100,170,0.32)',
+      colorScale: 0.62,          // 浅底上光谱色整体压暗才看得见
+      ray: [0.72, 0.45, 0.0],
+      extendedRay: [0.78, 0.30, 0.0],
+      forwardExtendedRay: [0.45, 0.45, 0.45],
+      observedRay: [0.08, 0.28, 0.75],
+      realImage: [0.72, 0.50, 0.0],
+      virtualImage: [0.85, 0.33, 0.0],
+      virtualObject: [0.42, 0.42, 0.42],
+      source: '#b8860b',
+      sourceLine: 'rgba(184,134,11,0.95)',
+      sourceFaint: 'rgba(184,134,11,0.45)',
+      guide: '#b8860b',
+      guideFaint: 'rgba(184,134,11,0.6)',
+      guideDimmer: 'rgba(184,134,11,0.3)',
+      mirror: '#3a4552',
+      ideal: '#1f5fbf',
+      idealBody: 'rgba(31,95,191,0.45)',
+      sourceDir: '#c62828',
+      glassRGB: [0.12, 0.37, 0.75],
+      glass: 'rgba(31,95,191,0.95)',
+      glassFill: 'rgba(70,130,220,0.16)',
+      glassAxis: 'rgba(31,95,191,0.28)',
+      curveMirror: '#4a5563',
+      blocker: '#4a5563',
+      blockerFill: 'rgba(90,102,120,0.20)',
+      dim: '#5b6675',
+      teal: '#0f8a7a',
+      purple: '#6b46c1',
+      green: '#12855b',
+      text: '#1f2937',
+      textSoft: '#3d4a5c',
+      warn: '#b45309',
+      select: '#d62f4f',
+      selectFill: 'rgba(214,47,79,0.20)',
+      selectDim: 'rgba(214,47,79,0.55)',
+      hover: '#1668d6',
+      hoverFill: 'rgba(22,104,214,0.18)',
+      handle: '#c77700',
+      handleInk: '#ffffff',
+      handleFill: 'rgba(255,255,255,0.94)',
+      boxFill: 'rgba(22,104,214,0.10)',
+      boxLine: 'rgba(22,104,214,0.85)',
+    },
+  };
+
+  function T() { return THEMES[state.settings.theme] || THEMES.dark; }
+  // 主题色 → css（可带 alpha）
+  function css(c, a) {
+    if (typeof c === 'string') return c;
+    const p = (v) => Math.round(Math.max(0, Math.min(1, v)) * 255);
+    return a === undefined ? `rgb(${p(c[0])},${p(c[1])},${p(c[2])})`
+      : `rgba(${p(c[0])},${p(c[1])},${p(c[2])},${a})`;
+  }
+  // 主题色 → 按波长着色时压暗（浅色主题下光谱色太亮）
+  function scaled(c) {
+    const k = T().colorScale;
+    return [c[0] * k, c[1] * k, c[2] * k];
+  }
+  /* 玻璃填充色：透明度跟着折射率走（原版 alpha = log(n)/log(1.5)*0.2），
+     n 越大填充越"稠" —— 这是原版读图时判断材质的主要线索。 */
+  function glassFillOf(o) {
+    const n = Math.abs(o && o.refIndex != null ? o.refIndex : 1.5);
+    const a = n >= 1 ? Math.min(0.85, Math.log(n) / Math.log(1.5) * 0.2) : 0.08;
+    const c = T().glassRGB || [0.47, 0.71, 1];
+    return `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a.toFixed(3)})`;
+  }
+
+  /* ============================ 画布与坐标 ============================ */
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0, DPR = 1;
+
+  function resize() {
+    const parent = canvas.parentElement;
+    const rect = parent ? parent.getBoundingClientRect() : { width: 0, height: 0 };
+    let w = rect.width, h = rect.height;
+    if (!w && parent) w = parent.clientWidth;
+    if (!h && parent) h = parent.clientHeight;
+    if (!w) w = (typeof window !== 'undefined' ? window.innerWidth : 1200) - 470;
+    if (!h) h = (typeof window !== 'undefined' ? window.innerHeight : 700);
+    if (!(w > 0)) w = 800;
+    if (!(h > 0)) h = 600;
+    DPR = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    W = w; H = h;
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    render();
+  }
+
+  function w2s(p) {
+    return { x: (p.x - state.cam.x) * state.cam.scale + W / 2, y: (p.y - state.cam.y) * state.cam.scale + H / 2 };
+  }
+  function s2w(p) {
+    return { x: (p.x - W / 2) / state.cam.scale + state.cam.x, y: (p.y - H / 2) / state.cam.scale + state.cam.y };
+  }
+
+  /* ============================ 属性编辑 schema ============================ */
+  const POL_OPTIONS = [
+    { v: 'unpolarized', label: '未偏振 (s=p)' },
+    { v: 's', label: '线偏振 s (⊥)' },
+    { v: 'p', label: '线偏振 p (∥)' },
+  ];
+
+  const SCHEMA = {
+    singleRay: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)', colorOnly: true }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }],
+    pointSource: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'spread', t: 'num', min: 1, max: 360, step: 1, label: '发散角(°)' }, { k: 'rot', t: 'num', min: -360, max: 360, step: 1, label: '旋转角(°)' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }],
+    angleSource: [{ k: 'rot', t: 'num', min: -360, max: 360, step: 1, label: '中心朝向(°)' }, { k: 'spread', t: 'num', min: 1, max: 360, step: 1, label: '总张角(°)' }, { k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }],
+    beam: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)', colorOnly: true }, { k: 'emisAngle', t: 'num', min: 0, max: 180, step: 1, label: '发散角(°)', colorOnly: false }, { k: 'lambert', t: 'bool', label: 'Lambert 余弦' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }],
+    idealLens: [{ k: 'focalLength', t: 'num', min: -500, max: 500, step: 1, label: '焦距 f' }],
+    idealMirror: [{ k: 'focalLength', t: 'num', min: -500, max: 500, step: 1, label: '焦距 f' }],
+    mirror: [],
+    // 圆弧镜 / 抛物面镜的曲率由第三点 p3 决定，没有独立参数
+    arcMirror: [],
+    parabolicMirror: [],
+    beamSplitter: [{ k: 'transRatio', t: 'num', min: 0, max: 1, step: 0.01, label: '透射比 T' }],
+    // 方程型镜子：y = f(x)，x 沿 p1→p2 归一化到 [-1,1]，y 以半弦长为单位
+    customMirror: [
+      { k: 'eqn', t: 'code', label: '方程 y = f(x)', tip: 'x∈[-1,1]，y 以半弦长为单位。例：0.5*sqrt(1-x^2)' },
+      { k: 'sampleStep', t: 'num', min: 0.5, max: 40, step: 0.5, label: '采样步长(px)' },
+    ],
+    curveMirror: [{ k: 'bulge', t: 'num', min: -200, max: 200, step: 1, label: '凸起' }],
+    concaveDiffractionGrating: [{ k: 'lineDensity', t: 'num', min: 1, max: 2500, step: 1, label: '刻线密度(线/mm)' }, { k: 'slitRatio', t: 'num', min: 0, max: 1, step: 0.01, label: '缝宽比' }, { k: 'customBrightness', t: 'bool', label: '自定义强度' }, { k: 'brightnesses', t: 'csv', label: '强度[m=0,±1…]', csvOnly: true }],
+    planeInterface: [{ k: 'refIndex', t: 'num', min: 0.5, max: 2.5, step: 0.01, label: '折射率 n' }, { k: 'cauchyB', t: 'num', min: 0, max: 0.02, step: 0.0001, label: 'Cauchy B(μm²)', colorOnly: true }, { k: 'partialReflect', t: 'bool', label: '部分反射(Fresnel)' }],
+    circleGlass: [{ k: 'refIndex', t: 'num', min: 0.5, max: 2.5, step: 0.01, label: '折射率 n' }, { k: 'cauchyB', t: 'num', min: 0, max: 0.02, step: 0.0001, label: 'Cauchy B(μm²)' }, { k: 'partialReflect', t: 'bool', label: '部分反射(Fresnel)' }],
+    glassBlock: [{ k: 'refIndex', t: 'num', min: 0.5, max: 2.5, step: 0.01, label: '折射率 n' }, { k: 'cauchyB', t: 'num', min: 0, max: 0.02, step: 0.0001, label: 'Cauchy B(μm²)', colorOnly: true }, { k: 'partialReflect', t: 'bool', label: '部分反射(Fresnel)' }],
+    sphericalLens: [
+      { k: 'defBy', t: 'select', label: '定义方式', options: [{ v: 'RR', label: '曲率半径 R1/R2' }, { v: 'F', label: '焦距 f（反推 R）' }] },
+      { k: 'r1', t: 'num', min: -2000, max: 2000, step: 1, label: '前表面 R1' },
+      { k: 'r2', t: 'num', min: -2000, max: 2000, step: 1, label: '后表面 R2' },
+      { k: 'focalLength', t: 'num', min: -2000, max: 2000, step: 1, label: '焦距 f' },
+      { k: 'height', t: 'num', min: 2, max: 400, step: 1, label: '半口径' },
+      { k: 'refIndex', t: 'num', min: 1, max: 2.5, step: 0.01, label: '折射率 n' },
+      { k: 'cauchyB', t: 'num', min: 0, max: 0.02, step: 0.0001, label: 'Cauchy B(μm²)', colorOnly: true },
+      { k: 'partialReflect', t: 'bool', label: '部分反射(Fresnel)' },
+    ],
+    customGlass: [{ k: 'eqn', t: 'code', label: '方程 y = f(x)', tip: 'x∈[-1,1]，y 以半弦长为单位；曲线与弦围成玻璃' }, { k: 'sampleStep', t: 'num', min: 0.5, max: 40, step: 0.5, label: '采样步长(px)' }, { k: 'refIndex', t: 'num', min: 0.5, max: 2.5, step: 0.01, label: '折射率 n' }, { k: 'cauchyB', t: 'num', min: 0, max: 0.02, step: 0.0001, label: 'Cauchy B(μm²)', colorOnly: true }, { k: 'partialReflect', t: 'bool', label: '部分反射(Fresnel)' }],
+    // 正交百叶 / 单层百叶：真实判定不是"光锥内外"，而是通道内镜面弹跳的奇偶与次数。
+    // 面板只给几何参数；透光情况看画布上的标注与光线本身。
+    louver: [
+      { k: 'thickness', t: 'num', min: 0.01, max: 200, step: 0.01, label: '单层厚度' },
+      { k: 'spacing', t: 'num', min: 0.01, max: 200, step: 0.01, label: '反光条间距' },
+    ],
+    louver1: [
+      { k: 'thickness', t: 'num', min: 0.01, max: 200, step: 0.01, label: '单层厚度' },
+      { k: 'spacing', t: 'num', min: 0.01, max: 200, step: 0.01, label: '反光条间距' },
+      { k: 'blade', t: 'num', min: -80, max: 80, step: 1, label: '叶片倾角(°)', tip: '侧视方向的倾斜：叶片从板法线偏开这个角，剖面里直接看得见。0° = 叶片垂直于板面。' },
+      { k: 'azimuth', t: 'num', min: -90, max: 90, step: 1, label: '叶片方位(°)', tip: '绕板面法线转（即"沿 z 轴"转）：0° = 叶片沿板长方向排列，90° = 叶片沿纵深排列、侧视里完全不挡光。2D 看不出变化，切 3D 才见。' },
+    ],
+    blocker: [],
+    circleBlocker: [],
+    aperture: [{ k: 'gap', t: 'num', min: 0, max: 1, step: 0.01, label: '缝隙占比' }],
+    grating: [{ k: 'lineDensity', t: 'num', min: 1, max: 2500, step: 1, label: '刻线密度(线/mm)' }, { k: 'slitRatio', t: 'num', min: 0, max: 1, step: 0.01, label: '缝宽比' }, { k: 'mirrored', t: 'bool', label: '反射式' }, { k: 'customBrightness', t: 'bool', label: '自定义强度' }, { k: 'brightnesses', t: 'csv', label: '强度[m=0,±1…]', csvOnly: true }],
+    ruler: [
+      { k: 'scaleInterval', t: 'num', min: 0.5, max: 200, step: 0.5, label: '刻度间距(px)' },
+      { k: 'showNumbers', t: 'bool', label: '显示刻度数字' },
+    ],
+    protractor: [
+      { k: 'step', t: 'num', min: 1, max: 30, step: 1, label: '刻度间隔(°)' },
+      { k: 'showNumbers', t: 'bool', label: '显示度数' },
+    ],
+    detector: [],
+    textLabel: [
+      { k: 'text', t: 'text', label: '文本' },
+      { k: 'fontSize', t: 'num', min: 4, max: 200, step: 1, label: '字号' },
+      { k: 'font', t: 'select', label: '字体', options: [
+        { v: 'sans-serif', label: '无衬线' }, { v: 'serif', label: '衬线' },
+        { v: 'monospace', label: '等宽' }, { v: 'cursive', label: '手写' }] },
+      { k: 'fontStyle', t: 'select', label: '字重/倾斜', options: [
+        { v: 'Normal', label: '常规' }, { v: 'Bold', label: '粗体' },
+        { v: 'Italic', label: '斜体' }, { v: 'Bold Italic', label: '粗斜体' },
+        { v: 'Oblique', label: '倾斜' }, { v: 'Bold Oblique', label: '粗倾斜' }] },
+      { k: 'alignment', t: 'select', label: '对齐', options: [
+        { v: 'left', label: '左' }, { v: 'center', label: '中' }, { v: 'right', label: '右' }] },
+      { k: 'smallCaps', t: 'bool', label: '小型大写' },
+      { k: 'angle', t: 'num', min: -360, max: 360, step: 1, label: '旋转(°)' },
+    ],
+    lineArrow: [
+      { k: 'arrow', t: 'bool', label: '前端箭头' },
+      { k: 'backArrow', t: 'bool', label: '后端箭头' },
+      { k: 'headSize', t: 'num', min: 2, max: 80, step: 1, label: '箭头大小' },
+    ],
+    drawing: [
+      { k: 'width', t: 'num', min: 0.5, max: 40, step: 0.5, label: '线宽' },
+    ],
+    customSurface: [{ k: 'bulge', t: 'num', min: -200, max: 200, step: 1, label: '曲率' }],
+  };
+
+  /* ============================ 元件添加 ============================ */
+  function commit(obj) {
+    if (!obj.name) obj.name = uniqueName(obj.type);
+    state.objects.push(obj);
+    pushHistory();
+  }
+
+  // 自动命名：同类别里取最小可用序号（"点光源 1"、"点光源 2"…）
+  function uniqueName(type) {
+    const label = (TYPES[type] || {}).label || type;
+    const used = new Set(state.objects.filter(o => o && o.name).map(o => o.name));
+    for (let i = 1; i < 1000; i++) {
+      const n = label + ' ' + i;
+      if (!used.has(n)) return n;
+    }
+    return label + ' ' + Date.now();
+  }
+
+  function addObject(type, p) {
+    const def = TYPES[type];
+    const pl = def.placement;
+    const obj = def.create();
+    if (pl === 'line' || pl === 'axis' || pl === 'curve') {
+      obj.p1 = { x: p.x, y: p.y };
+      obj.p2 = { x: p.x + 80, y: p.y };
+      // curve：第一步定两端点，第二步拖出曲率
+      state.pending = { obj, type, stage: 1 };
+    } else if (pl === 'point') {
+      if (type === 'textLabel') { obj.x = p.x; obj.y = p.y; }
+      else { obj.x = p.x; obj.y = p.y; }
+      commit(obj); select(obj); setTool('select');
+    } else if (pl === 'centerR') {
+      // 量角器：圆心放 p1，零点方向先给默认（+x），随后鼠标定半径
+      if (type === 'protractor') {
+        obj.p1 = { x: p.x, y: p.y };
+        obj.p2 = { x: p.x + (obj.radius || 90), y: p.y };
+      } else {
+        obj.center = { x: p.x, y: p.y };
+      }
+      state.pending = { obj, type };
+    } else if (pl === 'free') {
+      // 画笔：按下即开始一笔，拖动连续记点，抬起提交
+      obj.strokes = [[{ x: p.x, y: p.y }]];
+      state.pending = { obj, type, stage: 'free' };
+    } else if (pl === 'box') {
+      const s = 60;
+      obj.verts = [{ x: p.x - s, y: p.y - s }, { x: p.x + s, y: p.y - s }, { x: p.x + s, y: p.y + s }, { x: p.x - s, y: p.y + s }];
+      commit(obj); select(obj); setTool('select');
+    }
+    render();
+  }
+
+  function finishPending(wp) {
+    const { obj, type } = state.pending;
+    const pl = TYPES[type].placement;
+    if (pl === 'line' || pl === 'axis') {
+      obj.p2 = { x: wp.x, y: wp.y };
+    } else if (pl === 'curve') {
+      if ((state.pending.stage || 1) === 1) {
+        // 第一步：定下第二个端点，进入曲率调整
+        let p2 = { x: wp.x, y: wp.y };
+        if (Math.hypot(p2.x - obj.p1.x, p2.y - obj.p1.y) < 8) {
+          p2 = { x: obj.p1.x + 80, y: obj.p1.y };  // 两点重合时给个默认长度
+        }
+        obj.p2 = p2;
+        state.pending.stage = 2;
+        render();
+        return;
+      }
+      // 第二步：确认曲率，提交
+    } else if (pl === 'centerR') {
+      if (type === 'protractor') {
+        // 圆心已在 p1；这一步定零点方向与半径
+        obj.p2 = { x: wp.x, y: wp.y };
+      } else {
+        const c = obj.center;
+        const r = Math.hypot(wp.x - c.x, wp.y - c.y);
+        if (type === 'concaveDiffractionGrating') {
+          const ang = Math.atan2(wp.y - c.y, wp.x - c.x);
+          obj.radius = r; obj.a1 = ang - 1; obj.a2 = ang + 1; obj.ccw = true;
+        } else {
+          obj.radius = r;
+        }
+      }
+    }
+    commit(obj); select(obj); setTool('select');
+    state.pending = null;
+    render();
+  }
+
+  /* ============================ 选择 / 历史 ============================ */
+  function isSelected(o) { return state.selection.indexOf(o) >= 0; }
+
+  function setSelection(list) {
+    const out = [];
+    for (const o of (list || [])) if (o && out.indexOf(o) < 0) out.push(o);
+    state.selection = out;
+    state.selected = out.length === 1 ? out[0] : null;
+    renderProps(); updateHint();
+    syncPivot3();                 // 3D：选中什么就绕什么转
+  }
+  function select(obj) { setSelection(obj ? [obj] : []); }
+
+  /* ---------- 撤销 / 重做（快照式，按 type 重建以恢复方法） ---------- */
+  const history = { stack: [], idx: -1, key: null, time: 0 };
+
+  function snapshotOf() { return JSON.stringify(state.objects); }
+
+  function rebuildObjects(json) {
+    // JSON 不含函数：用 create 重建，再补回名称/锁定/公式等元信息
+    return JSON.parse(json).map(d => rehydrate(d)).filter(Boolean);
+  }
+
+  // 在任何改变场景的操作「之后」调用：栈顶始终等于当前状态，
+  // 撤销 = 回到 idx-1；同一 key 在 700ms 内的连续微调合并为一步。
+  function pushHistory(key) {
+    const now = Date.now();
+    const snap = snapshotOf();
+    if (history.idx >= 0 && history.stack[history.idx] === snap) return;   // 无变化
+    const coalesce = !!key && key === history.key && now - history.time < 700;
+    history.key = key || null; history.time = now;
+    if (coalesce && history.idx > 0) {
+      history.stack[history.idx] = snap;
+    } else {
+      history.stack = history.stack.slice(0, history.idx + 1);
+      history.stack.push(snap);
+      if (history.stack.length > 200) history.stack.shift();
+      history.idx = history.stack.length - 1;
+    }
+    updateHistoryButtons();
+  }
+
+  function applySnapshot(json) {
+    state.objects = rebuildObjects(json);
+    state.selection = []; state.selected = null; state.hover = null;
+    state.drag = null; state.box = null; state.pending = null;
+    renderProps(); render();
+  }
+
+  function undo() {
+    if (history.idx <= 0) return false;
+    history.idx--; history.key = null;
+    applySnapshot(history.stack[history.idx]);
+    updateHistoryButtons();
+    return true;
+  }
+
+  function redo() {
+    if (history.idx >= history.stack.length - 1) return false;
+    history.idx++; history.key = null;
+    applySnapshot(history.stack[history.idx]);
+    updateHistoryButtons();
+    return true;
+  }
+
+  function updateHistoryButtons() {
+    const u = document.getElementById('undoBtn'), r = document.getElementById('redoBtn');
+    if (u) { u.disabled = history.idx <= 0; u.title = '撤销 ' + (history.idx > 0 ? '' : '(无可撤销)'); }
+    if (r) { r.disabled = history.idx >= history.stack.length - 1; }
+  }
+
+  /* ---------- 复制 / 粘贴 ---------- */
+  let clipboard = [];
+  let pasteCount = 0;
+
+  function cloneObjects(list, dx, dy) {
+    const data = JSON.parse(JSON.stringify(list));
+    const out = data.map(d => rehydrate(d)).filter(Boolean);
+    for (const o of out) {
+      o.locked = false;                    // 复制品不带锁定，否则新复制的动不了
+      o.name = uniqueName(o.type);
+      translateObj(o, dx || 0, dy || 0);
+    }
+    return out;
+  }
+
+  function copySelection() {
+    if (!state.selection.length) return false;
+    clipboard = JSON.parse(JSON.stringify(state.selection));
+    pasteCount = 0;
+    updateHint();
+    return true;
+  }
+
+  function pasteClipboard() {
+    if (!clipboard.length) return false;
+    pasteCount++;
+    const off = 20 * pasteCount;
+    const copies = cloneObjects(clipboard, off, off);
+    if (!copies.length) return false;
+    state.objects = state.objects.concat(copies);
+    pushHistory();
+    setSelection(copies);      // 复制出来的自动被选中，可一起拖动
+    render();
+    return true;
+  }
+
+  function duplicateSelection() {
+    if (!state.selection.length) return false;
+    const copies = cloneObjects(state.selection, 24, 24);
+    state.objects = state.objects.concat(copies);
+    pushHistory();
+    setSelection(copies);
+    render();
+    return true;
+  }
+
+  /* ============================ 命中测试 ============================ */
+  function distToSeg(p, a, b) {
+    const ab = { x: b.x - a.x, y: b.y - a.y };
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / (ab.x * ab.x + ab.y * ab.y || 1)));
+    const proj = { x: a.x + t * ab.x, y: a.y + t * ab.y };
+    return Math.hypot(p.x - proj.x, p.y - proj.y);
+  }
+
+  // 圆心+半径型（命中判定为圆环/圆内）
+  const ARC_TYPES = ['circleGlass', 'circleBlocker', 'concaveDiffractionGrating'];
+  const POINT_TYPES = ['pointSource', 'angleSource', 'textLabel'];
+  // 两端点线段型
+  const SEG_TYPES = ['mirror', 'idealLens', 'idealMirror', 'planeInterface', 'beamSplitter', 'grating',
+    'blocker', 'aperture', 'detector', 'lineArrow', 'ruler', 'singleRay', 'beam', 'louver', 'louver1'];
+  // 两端点 + 拱高（贝塞尔曲线）型
+  const CURVE_TYPES = ['curveMirror', 'customSurface'];
+  // 方程 y=f(x) 型
+  const FN_TYPES = ['customMirror', 'customGlass'];
+  // 参数曲线 x(t),y(t) 型
+  const PARAM_TYPES = ['paramMirror', 'paramGlass'];
+
+  function hitTest(obj, p) {
+    const th = 12 / state.cam.scale;
+    if (SEG_TYPES.includes(obj.type) && obj.p1 && obj.p2) return distToSeg(p, obj.p1, obj.p2) < th;
+    if (obj.type === 'parabolicMirror') {
+      // 用与实际镜面完全相同的采样点做命中判定
+      return distToPolyline(p, O.parabolaPoints(obj, 48)) < th;
+    }
+    if (obj.type === 'arcMirror') return distToPolyline(p, O.arcPoints(obj, 64)) < th;
+    if (CURVE_TYPES.includes(obj.type)) return distToPolyline(p, O.buildCurvePts(obj)) < th;
+    // 方程型：命中判定必须用与求交同一套采样
+    if (obj.type === 'customMirror' || obj.type === 'customGlass') {
+      const pts = O.fnCurvePoints(obj);
+      if (obj.type === 'customGlass' && O.pointInPath(p, O.fnCurveVerts(obj))) return true;
+      return distToPolyline(p, pts) < th || (obj.type === 'customGlass' && distToSeg(p, obj.p1, obj.p2) < th);
+    }
+    // 参数曲线
+    if (obj.type === 'paramMirror' || obj.type === 'paramGlass') {
+      const pts = O.paramCurvePoints(obj);
+      if (obj.type === 'paramGlass' && O.pointInPath(p, O.paramCurveVerts(obj))) return true;
+      return distToPolyline(p, pts) < th;
+    }
+    if (obj.type === 'sphericalLens') {
+      const verts = obj.verts || O.sphericalLensVerts(obj) || [];
+      if (verts.length < 3) return false;
+      if (O.pointInPath(p, verts)) return true;
+      return distToPolyline(p, O.pathPolyline(verts)) < th;
+    }
+    if (POINT_TYPES.includes(obj.type)) return Math.hypot(p.x - obj.x, p.y - obj.y) < th;
+    if (ARC_TYPES.includes(obj.type)) {
+      const d = Math.hypot(p.x - obj.center.x, p.y - obj.center.y);
+      const ring = Math.abs(d - obj.radius);
+      return ring < th || d < th;
+    }
+    if (obj.type === 'glassBlock') {
+      if (O.pointInPath(p, obj.verts)) return true;
+      return distToPolyline(p, O.pathPolyline(obj.verts)) < th;
+    }
+    // 量角器：圆心 + 零点定半径，圆盘内都算命中
+    if (obj.type === 'protractor') {
+      const R = O.vec.dist(obj.p1, obj.p2);
+      return O.vec.dist(p, obj.p1) <= R + th;
+    }
+    // 画笔：任意一条笔迹靠近即命中
+    if (obj.type === 'drawing') {
+      for (const st of (obj.strokes || [])) {
+        if (st.length === 1) { if (O.vec.dist(p, st[0]) < th) return true; continue; }
+        for (let i = 0; i < st.length - 1; i++) if (distToSeg(p, st[i], st[i + 1]) < th) return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  function distToPolyline(p, pts) {
+    let best = Infinity;
+    for (let i = 0; i < pts.length - 1; i++) best = Math.min(best, distToSeg(p, pts[i], pts[i + 1]));
+    return best;
+  }
+
+  // 抛物面镜绘制点：与求交、命中共用 O.parabolaPoints（端点→顶点→端点，完全一致）
+  function parabolaPts(o) { return O.parabolaPoints(o, 48); }
+
+  // 曲线类的曲率控制点辅助线：弦中点 → 拱顶（空心圆所在处）
+
+  function sourceAimAngle(obj) {
+    if (obj.type === 'pointSource' || obj.type === 'angleSource') return (obj.rot || 0) * Math.PI / 180;
+    return 0;
+  }
+
+  // 曲率控制点位置：抛物面镜＝焦点（在光轴上），曲线类＝弦中点沿法向偏移 bulge
+  function bulgeHandlePos(obj) {
+    if (!obj.p1 || !obj.p2) return null;
+    const L = Math.max(1e-6, O.vec.dist(obj.p1, obj.p2));
+    const nC = O.vec.perp(O.vec.mul(O.vec.sub(obj.p2, obj.p1), 1 / L));
+    const M = O.vec.mid(obj.p1, obj.p2);
+    if (obj.type === 'parabolicMirror') {
+      const fr = O.parabolaFrame(obj);
+      return O.vec.add(fr.V, O.vec.mul(fr.axis, fr.f));
+    }
+    if (obj.type === 'arcMirror') return O.arcFrame(obj).P;
+    if (CURVE_TYPES.includes(obj.type)) return O.vec.add(M, O.vec.mul(nC, obj.bulge ?? 0));
+    return null;
+  }
+
+  const BULGE_MAX = 4000;
+
+  // 弦框架：中点 M、单位法向 nC，用于把鼠标点换算成「拱高」或第三点
+  function chordFrame(obj) {
+    const L = Math.max(1e-6, O.vec.dist(obj.p1, obj.p2));
+    const nC = O.vec.perp(O.vec.mul(O.vec.sub(obj.p2, obj.p1), 1 / L));
+    return { L, nC, M: O.vec.mid(obj.p1, obj.p2) };
+  }
+
+  // 把鼠标点写进元件的第三点：
+  //  - 圆弧镜：第三点自由，鼠标在哪弧顶就在哪（可斜置、可深拱）
+  //  - 抛物面镜：抛物线必须关于轴对称，只取鼠标到弦的垂距当拱高
+  //  - 其余曲线/方程类：保留 bulge 语义
+  function setApexFromPoint(obj, p, minMag) {
+    const lo = minMag || 2;
+    const { L, nC, M } = chordFrame(obj);
+    const q = O.vec.dot(O.vec.sub(p, M), nC);
+    if (obj.type === 'arcMirror') {
+      obj.p3 = { x: p.x, y: p.y };
+      obj.bulge = q;
+      return;
+    }
+    const mag = Math.min(Math.max(Math.abs(q), lo), BULGE_MAX);
+    const h = q >= 0 ? mag : -mag;
+    if (obj.type === 'parabolicMirror') {
+      obj.p3 = O.vec.add(M, O.vec.mul(nC, h));
+    }
+    obj.bulge = h;
+  }
+
+  // 由鼠标点反解曲率（拖空心圆手柄时用）：
+  //  - 抛物面镜：拖动的是焦点。焦点到弦的有符号垂距 q = h − sign(h)·f，且 |h|·f = L²/16，
+  //    解 h² − q·h − L²/16 = 0 取与当前弯曲方向一致的根，即可让焦点严格跟手。
+  //  - 圆弧镜：拖动弧顶本身，直接就是第三点。
+  function setBulgeFromPoint(obj, p) {
+    const { L, nC, M } = chordFrame(obj);
+    const q = O.vec.dot(O.vec.sub(p, M), nC);
+    if (obj.type === 'parabolicMirror') {
+      const disc = Math.sqrt(q * q + (L * L) / 4);
+      const sgn = (obj.bulge ?? 60) >= 0 ? 1 : -1;
+      let h = sgn > 0 ? (q + disc) / 2 : (q - disc) / 2;
+      if (!isFinite(h) || Math.abs(h) < 1e-6) h = sgn * 1e-6;
+      h = Math.max(-BULGE_MAX, Math.min(BULGE_MAX, h));
+      obj.bulge = h;
+      obj.p3 = O.vec.add(M, O.vec.mul(nC, h));   // 顶点随之移动，保持对称
+    } else if (obj.type === 'arcMirror') {
+      setApexFromPoint(obj, p, 0.5);
+    } else {
+      const mag = Math.min(Math.max(Math.abs(q), 2), BULGE_MAX);
+      obj.bulge = q >= 0 ? mag : -mag;
+    }
+  }
+
+  function getHandles(obj) {
+    const hs = [];
+    if (!obj || obj.locked) return hs;   // 锁定元件不显示手柄
+    if (obj.p1 && obj.p2) { hs.push({ p: obj.p1, k: 'p1' }); hs.push({ p: obj.p2, k: 'p2' }); }
+    const bp = bulgeHandlePos(obj);
+    if (bp) hs.push({ p: bp, k: 'bulge' });
+    if (POINT_TYPES.includes(obj.type)) {
+      hs.push({ p: { x: obj.x, y: obj.y }, k: 'point' });
+      if (obj.type === 'pointSource' || obj.type === 'angleSource') {
+        const a = sourceAimAngle(obj);
+        const R = 70 / (state.cam.scale || 1);
+        // 旋转手柄（画布上显示为黄色方块）
+        hs.push({ p: { x: obj.x + R * Math.sin(a), y: obj.y + R * Math.cos(a) }, k: 'rotate' });
+      }
+    }
+    if (ARC_TYPES.includes(obj.type)) hs.push({ p: obj.center, k: 'center' });
+    if (obj.type === 'glassBlock') obj.verts.forEach((v, i) => hs.push({ p: v, k: 'v' + i }));
+    return hs;
+  }
+
+  function applyHandle(obj, k, p) {
+    if (!obj || obj.locked) return;
+    if (k === 'p1') obj.p1 = p;
+    else if (k === 'p2') obj.p2 = p;
+    else if (k === 'bulge') setBulgeFromPoint(obj, p);
+    else if (k === 'point') { obj.x = p.x; obj.y = p.y; }
+    else if (k === 'center') obj.center = p;
+    else if (k === 'rotate') {
+      const deg = Math.atan2(p.x - obj.x, p.y - obj.y) * 180 / Math.PI;
+      if (obj.type === 'pointSource') {
+        obj.rot = Math.round(deg * 10) / 10;
+        // 若当前是全向光，旋转时自动收窄为可见的定向光，便于看到旋转效果
+        if ((obj.spread ?? 360) >= 359.9) obj.spread = 60;
+      } else if (obj.type === 'angleSource') {
+        obj.rot = Math.round(deg * 10) / 10;
+      }
+    }
+    else if (k && k[0] === 'v') obj.verts[+k.slice(1)] = p;
+  }
+
+  function translateObj(obj, dx, dy) {
+    if (!obj || obj.locked) return;      // 锁定元件不跟随拖动
+    const mv = (q) => (q ? { x: q.x + dx, y: q.y + dy } : q);
+    if (obj.p1) obj.p1 = mv(obj.p1);
+    if (obj.p2) obj.p2 = mv(obj.p2);
+    if (obj.p3) obj.p3 = mv(obj.p3);      // 第三点必须一起走，否则拖动会改变曲率
+    if (POINT_TYPES.includes(obj.type)) { obj.x += dx; obj.y += dy; }
+    if (ARC_TYPES.includes(obj.type) && obj.center) obj.center = mv(obj.center);
+    if (obj.verts) obj.verts = obj.verts.map(v => ({ x: v.x + dx, y: v.y + dy, arc: v.arc }));
+    if (obj.strokes) obj.strokes = obj.strokes.map(st => st.map(p => ({ x: p.x + dx, y: p.y + dy })));
+    if (obj.origin) obj.origin = mv(obj.origin);
+  }
+
+  /* ============================ 鼠标交互 ============================ */
+  function evtPos(e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  canvas.addEventListener('mousedown', (e) => {
+    const sp = evtPos(e);
+    const wp = s2w(sp);
+    const th = 12;
+
+    if (is3dView()) {
+      e.preventDefault();
+      const V = window.View3D;
+      if (!V) return;
+
+      /* 按键分工（3D 专用）：
+           右键 = 绕旋转中心转动，中键（或空格/Alt + 左键）= 平移视图，
+           左键 = 点选 / 框选 —— 由这里处理，因为选区属于 app 的 state。
+         2D 里"右键 = 平移"，3D 里右键让给旋转：立体视图最常用的就是转。 */
+      if (V.onDown(e, sp, { space: state.spaceDown })) {
+        canvas.style.cursor = V.dragMode() === 'pan' ? 'move' : 'grabbing';
+        return;
+      }
+      if (e.button !== 0) return;              // 其余键不参与选择
+
+      const hit = V.pickAt(sp, 10);
+      if (hit) {
+        canvas.style.cursor = 'pointer';
+        if (e.shiftKey) {
+          if (isSelected(hit)) setSelection(state.selection.filter(o => o !== hit));
+          else setSelection(state.selection.concat([hit]));
+        } else if (!(state.selection.length === 1 && state.selection[0] === hit)) {
+          setSelection([hit]);
+        }
+        render();
+        return;
+      }
+      // 空白处按下：开始框选（Shift 叠加到现有选区上）
+      const base = e.shiftKey ? state.selection.slice() : [];
+      if (!e.shiftKey) setSelection([]);
+      state.box3 = { a: sp, b: sp, base };
+      canvas.style.cursor = 'crosshair';
+      render();
+      return;
+    }
+
+    if (state.tool !== 'select') {
+      if (state.pending) { finishPending(wp); }
+      else { addObject(state.tool, wp); }
+      return;
+    }
+
+    // 中键 / 右键 / 按住空格：平移视图
+    if (e.button === 1 || e.button === 2 || state.spaceDown) {
+      state.drag = { mode: 'pan', last: sp };
+      canvas.style.cursor = 'grabbing';
+      e.preventDefault();
+      return;
+    }
+
+    // 观察者模式：拖蓝圆移动瞳孔，拖圆右端红色方块改半径
+    if ((state.settings.mode || 'rays') === 'observer') {
+      const ob = ensureObserver();
+      const radS = w2s({ x: ob.x + ob.r, y: ob.y });
+      if (Math.hypot(radS.x - sp.x, radS.y - sp.y) < th) {
+        state.drag = { mode: 'obsRadius' };
+        render();
+        return;
+      }
+      if (Math.hypot(wp.x - ob.x, wp.y - ob.y) <= ob.r) {
+        state.drag = { mode: 'obsBody', dx: ob.x - wp.x, dy: ob.y - wp.y };
+        render();
+        return;
+      }
+    }
+
+    // 仅单选时显示并使用形状手柄
+    if (state.selection.length === 1) {
+      for (const h of getHandles(state.selection[0])) {
+        const hs = w2s(h.p);
+        if (Math.hypot(hs.x - sp.x, hs.y - sp.y) < th) {
+          state.drag = { mode: 'handle', obj: state.selection[0], k: h.k, pushed: false };
+          return;
+        }
+      }
+    }
+
+    // 命中最上层元件
+    let hit = null;
+    for (let i = state.objects.length - 1; i >= 0; i--) {
+      if (hitTest(state.objects[i], wp)) { hit = state.objects[i]; break; }
+    }
+    if (hit) {
+      if (e.shiftKey) {
+        // Shift 点击：加入 / 移出选区
+        if (isSelected(hit)) setSelection(state.selection.filter(o => o !== hit));
+        else setSelection(state.selection.concat([hit]));
+        render();
+        return;
+      }
+      if (!isSelected(hit)) setSelection([hit]);
+      else { renderProps(); updateHint(); }
+      if (state.selection.some(o => !o.locked)) state.drag = { mode: 'body', last: wp, pushed: false };
+      render();
+      return;
+    }
+
+    // 空白处：左键拖动 = 框选（Shift 叠加选区）
+    const base = e.shiftKey ? state.selection.slice() : [];
+    if (!e.shiftKey) setSelection([]);
+    state.box = { a: wp, b: wp, base };
+    render();
+  });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  window.addEventListener('mousemove', (e) => {
+    /* 3D：旋转/平移/框选都挂在 window 上 —— 鼠标拖出画布外时仍然跟手
+       （只挂 canvas 的话，一旦甩出去，镜头就卡住不动了）。 */
+    if (is3dView()) {
+      const V = window.View3D;
+      const sp = evtPos(e);
+      if (state.box3) { state.box3.b = sp; render(); return; }
+      if (V && V.dragging()) { if (V.onMove(e, sp)) render(); return; }
+      if (!V || sp.x < 0 || sp.y < 0 || sp.x > W || sp.y > H) return;
+      const hit = V.pickAt(sp, 10);
+      if (hit !== state.hover) {
+        state.hover = hit;
+        canvas.style.cursor = hit ? 'pointer' : 'default';
+        render();
+      }
+      return;
+    }
+    if (state.box) {
+      state.box.b = s2w(evtPos(e));
+      render();
+      return;
+    }
+    if (!state.drag) return;
+    const sp = evtPos(e);
+    const wp = s2w(sp);
+    if (state.drag.mode === 'pan') {
+      state.cam.x -= (sp.x - state.drag.last.x) / state.cam.scale;
+      state.cam.y -= (sp.y - state.drag.last.y) / state.cam.scale;
+      state.drag.last = sp;
+      render();
+    } else if (state.drag.mode === 'handle') {
+      applyHandle(state.drag.obj, state.drag.k, wp);
+      if (!state.drag.pushed) { pushHistory(); state.drag.pushed = true; }
+      render();
+    } else if (state.drag.mode === 'obsBody') {
+      const ob = state.settings.observer;
+      if (ob) { ob.x = wp.x + state.drag.dx; ob.y = wp.y + state.drag.dy; }
+      syncViewControls(); render();
+    } else if (state.drag.mode === 'obsRadius') {
+      const ob = state.settings.observer;
+      if (ob) ob.r = Math.max(4, Math.hypot(wp.x - ob.x, wp.y - ob.y));
+      syncViewControls(); render();
+    } else if (state.drag.mode === 'body') {
+      const dx = wp.x - state.drag.last.x, dy = wp.y - state.drag.last.y;
+      for (const o of state.selection) translateObj(o, dx, dy);
+      state.drag.last = wp;
+      if (!state.drag.pushed) { pushHistory(); state.drag.pushed = true; }
+      render();
+    }
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (is3dView()) {
+      const V = window.View3D;
+      if (V) V.onUp();
+      if (state.box3) {
+        const b = state.box3;
+        state.box3 = null;
+        const small = Math.abs(b.b.x - b.a.x) < 3 && Math.abs(b.b.y - b.a.y) < 3;
+        if (small) setSelection(b.base);                    // 点击空白：清除选区
+        else setSelection(b.base.concat(V ? V.boxPick(b) : []));
+        render();
+      }
+      canvas.style.cursor = state.hover ? 'pointer' : 'default';
+      return;
+    }
+    // 画笔：抬起即完成一笔，提交元件
+    if (state.pending && state.pending.stage === 'free') {
+      const obj = state.pending.obj;
+      state.pending = null;
+      const stk = obj.strokes && obj.strokes[obj.strokes.length - 1];
+      if (stk && stk.length >= 1) {
+        commit(obj); select(obj); setTool('select');
+      }
+      render();
+      return;
+    }
+    if (state.box) {
+      const b = state.box;
+      state.box = null;
+      const small = Math.abs(b.b.x - b.a.x) * state.cam.scale < 3 && Math.abs(b.b.y - b.a.y) * state.cam.scale < 3;
+      if (small) {
+        setSelection(b.base);            // 视为点击空白：只清除选区
+      } else {
+        const x1 = Math.min(b.a.x, b.b.x), x2 = Math.max(b.a.x, b.b.x);
+        const y1 = Math.min(b.a.y, b.b.y), y2 = Math.max(b.a.y, b.b.y);
+        const picked = state.objects.filter(o => {
+          const bb = objBounds(o);
+          if (!bb) return false;
+          return !(bb.maxx < x1 || bb.minx > x2 || bb.maxy < y1 || bb.miny > y2);
+        });
+        setSelection(b.base.concat(picked));
+      }
+      render();
+      return;
+    }
+    if (state.drag) {
+      const wasBody = state.drag.mode === 'body' || state.drag.mode === 'handle';
+      state.drag = null;
+      canvas.style.cursor = state.hover ? 'move' : 'default';
+      if (wasBody) renderProps();
+      render();
+    }
+  });
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (is3dView()) {
+      if (window.View3D) window.View3D.onWheel(e);
+      render();
+      return;
+    }
+    const sp = evtPos(e);
+    const before = s2w(sp);
+    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+    state.cam.scale = Math.max(0.05, Math.min(20, state.cam.scale * factor));
+    const after = s2w(sp);
+    state.cam.x += before.x - after.x;
+    state.cam.y += before.y - after.y;
+    render();
+  }, { passive: false });
+
+  canvas.addEventListener('mousemove', (e) => {
+    // 3D 的悬停/拖动统一在 window 上处理（见上），这里不能再做一遍，否则一次移动渲染两次
+    if (is3dView()) return;
+    const wp = s2w(evtPos(e));
+    if (state.pending) {
+      const pl = TYPES[state.pending.type].placement;
+      const obj = state.pending.obj;
+      if (pl === 'centerR') {
+        if (type === 'protractor') {
+          obj.p2 = { x: wp.x, y: wp.y };         // 零点方向 + 半径一起跟手
+        } else {
+          obj.radius = Math.hypot(wp.x - obj.center.x, wp.y - obj.center.y);
+        }
+      } else if (pl === 'free') {
+        const stk = obj.strokes[obj.strokes.length - 1];
+        const last = stk[stk.length - 1];
+        // 抽稀：移动超过 1.5px 才记点，避免笔迹点数爆炸
+        if (!last || Math.hypot(wp.x - last.x, wp.y - last.y) > 1.5 / state.cam.scale) stk.push({ x: wp.x, y: wp.y });
+      } else if (pl === 'curve') {
+        if ((state.pending.stage || 1) === 1) {
+          obj.p2 = wp;
+        } else {
+          // 第二步：鼠标位置决定第三点。圆弧镜可任意摆放（自由第三点），
+          // 抛物面镜必须关于轴对称，所以取鼠标到弦的有符号垂距当拱高。
+          setApexFromPoint(obj, wp, 4);
+        }
+      } else {
+        obj.p2 = wp;
+      }
+      render();
+      return;
+    }
+    if (state.drag || state.tool !== 'select') return;
+    const sp2 = evtPos(e);
+    // 悬停在手柄上（含曲率空心圆）时给出可拖拽提示
+    if (state.selection.length === 1) {
+      for (const h of getHandles(state.selection[0])) {
+        const hs = w2s(h.p);
+        if (Math.hypot(hs.x - sp2.x, hs.y - sp2.y) < 12) {
+          canvas.style.cursor = 'move';
+          if (state.hover) { state.hover = null; render(); }
+          return;
+        }
+      }
+    }
+    let hit = null;
+    for (let i = state.objects.length - 1; i >= 0; i--) {
+      if (hitTest(state.objects[i], wp)) { hit = state.objects[i]; break; }
+    }
+    if (hit !== state.hover) {
+      state.hover = hit;
+      canvas.style.cursor = hit ? 'move' : 'default';
+      render();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(tag);
+
+    if (e.key === 'Escape') {
+      state.pending = null; state.drag = null; state.box = null; state.box3 = null;
+      setTool('select'); render(); return;
+    }
+    if (typing) return;                       // 输入框内不拦截快捷键
+
+    if (e.key === ' ') { state.spaceDown = true; canvas.style.cursor = 'grab'; e.preventDefault(); return; }
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && (e.key === 'z' || e.key === 'Z')) {
+      if (e.shiftKey) redo(); else undo();
+      e.preventDefault(); return;
+    }
+    if (mod && (e.key === 'y' || e.key === 'Y')) { redo(); e.preventDefault(); return; }
+    if (mod && (e.key === 'c' || e.key === 'C')) { copySelection(); e.preventDefault(); return; }
+    if (mod && (e.key === 'v' || e.key === 'V')) { pasteClipboard(); e.preventDefault(); return; }
+    if (mod && (e.key === 'd' || e.key === 'D')) { duplicateSelection(); e.preventDefault(); return; }
+    if (mod && (e.key === 'a' || e.key === 'A')) { setSelection(state.objects.slice()); render(); e.preventDefault(); return; }
+
+    if ((e.key === 'Delete' || e.key === 'Backspace') && state.selection.length) {
+      state.objects = state.objects.filter(o => !isSelected(o));
+      pushHistory();
+      setSelection([]); state.hover = null;
+      render();
+      e.preventDefault();
+      return;
+    }
+    // 方向键微调选区（Shift 加速 10×）
+    if (state.selection.length && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      const step = e.shiftKey ? 10 : 1;
+      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+      const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+      for (const o of state.selection) translateObj(o, dx, dy);
+      pushHistory('nudge');
+      renderProps(); render();
+      e.preventDefault();
+    }
+  });
+  window.addEventListener('keyup', (e) => { if (e.key === ' ') state.spaceDown = false; });
+
+  /* ============================ 渲染 ============================ */
+  /* 相对亮度：把「一条光线」的亮度换算成相对「单条满亮光线」的比例。
+     引擎按 总亮度/条数 分配，所以条数（模式密度）不同时绝对值也不同；
+     用这个比例做透明度，才能既与密度无关，又让衰减多少就暗多少。 */
+  function rayRel(ray) {
+    const n = Math.max(1, (state.settings.rayDensity || 0.1) * 500);
+    return Math.max(0, Math.min(1, (ray.brightness || 0) * n));
+  }
+
+  /* 正确亮度模式的单条强度 = 亮度 ÷ 射线密度。
+     密度低时每条更亮、条数更少，两者相乘守恒，所以画面总亮度与密度无关。
+     注意这里**不截断到 1**：光层是浮点的，>1 交给色调映射处理。
+     （早期版本照抄原版 clamp 到 1，结果密度 0.1 时 50 条全部饱和，
+       总光量只有密度 1 时的 1/10 —— "正确亮度"就不正确了。）
+     上限 512 只是防止极端参数把缓冲写成 NaN/Inf。 */
+  function rayRelCorrect(ray) {
+    return Math.max(0, Math.min(512, (ray.brightness || 0) * 500));
+  }
+  // 波长色 → 浅色主题下压暗（白底上黄/青不可见）
+  function scaledRGB(c) {
+    const k = T().colorScale;
+    return [c[0] * k, c[1] * k, c[2] * k];
+  }
+
+  function rayColor(ray) {
+    const rel = rayRel(ray);
+    const a = rel < 1e-3 ? 0 : 0.05 + 0.93 * rel;   // 衰减到千分之一以下就当没有
+    if (state.settings.simulateColors) {
+      const c = scaledRGB(O.wavelengthToColor(ray.wavelength, rel, true));
+      return `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
+    }
+    return css(T().ray, a);
+  }
+
+  function drawGrid() {
+    if (!state.settings.showGrid) return;
+    const step = 50;
+    const x0 = Math.floor((state.cam.x - W / 2 / state.cam.scale) / step) * step;
+    const x1 = state.cam.x + W / 2 / state.cam.scale;
+    const y0 = Math.floor((state.cam.y - H / 2 / state.cam.scale) / step) * step;
+    const y1 = state.cam.y + H / 2 / state.cam.scale;
+    ctx.strokeStyle = T().grid;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = x0; x <= x1; x += step) { const a = w2s({ x, y: y0 }), b = w2s({ x, y: y1 }); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
+    for (let y = y0; y <= y1; y += step) { const a = w2s({ x: x0, y }), b = w2s({ x: x1, y }); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
+    ctx.stroke();
+    // 主轴（世界坐标 x=0 / y=0）加亮
+    ctx.strokeStyle = T().gridAxis;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); const ax1 = w2s({ x: x1, y: 0 }), ax0 = w2s({ x: x0, y: 0 }); ctx.moveTo(ax0.x, ax0.y); ctx.lineTo(ax1.x, ax1.y);
+    const ay0 = w2s({ x: 0, y: y0 }), ay1 = w2s({ x: 0, y: y1 }); ctx.moveTo(ay0.x, ay0.y); ctx.lineTo(ay1.x, ay1.y);
+    ctx.stroke();
+  }
+
+  function line(a, b, color, width) {
+    const A = w2s(a), B = w2s(b);
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath();
+    ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+  }
+  function dot(p, r, fill) { const P = w2s(p); ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(P.x, P.y, r, 0, 2 * Math.PI); ctx.fill(); }
+  function polyPts(pts) { return pts.map(w2s); }
+  function strokePoly(pts, color, width, close) {
+    const P = polyPts(pts);
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath();
+    ctx.moveTo(P[0].x, P[0].y);
+    for (let i = 1; i < P.length; i++) ctx.lineTo(P[i].x, P[i].y);
+    if (close) ctx.closePath();
+    ctx.stroke();
+  }
+  function fillPoly(pts, fill) {
+    const P = polyPts(pts);
+    ctx.fillStyle = fill; ctx.beginPath();
+    ctx.moveTo(P[0].x, P[0].y);
+    for (let i = 1; i < P.length; i++) ctx.lineTo(P[i].x, P[i].y);
+    ctx.closePath(); ctx.fill();
+  }
+
+  // 按「直线 + 圆弧」段绘制闭合/开放路径（玻璃块、球面透镜共用）
+  // verts[i].arc 为真表示 i 是弧中点，边从 i-1 到 i+1 走圆弧
+  function drawPath(verts, color, width, close) {
+    const segs = O.buildPathSegments(verts);
+    if (!segs.length) return;
+    ctx.strokeStyle = color; ctx.lineWidth = width;
+    ctx.beginPath();
+    for (const s of segs) {
+      if (s.kind === 'arc') {
+        const c = w2s(s.center);
+        const r = s.R * state.cam.scale;
+        ctx.arc(c.x, c.y, r, s.a1, s.a2, !s.ccw);
+      } else {
+        const A = w2s(s.a), B = w2s(s.b);
+        ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y);
+      }
+    }
+    if (close) ctx.closePath();
+    ctx.stroke();
+  }
+
+  // 文本样式 → canvas font 串
+  function fontCss(obj, px) {
+    const st = String(obj.fontStyle || 'Normal');
+    const pre = [];
+    if (/Bold/i.test(st)) pre.push('bold');
+    if (/Italic/i.test(st)) pre.push('italic');
+    else if (/Oblique/i.test(st)) pre.push('oblique');
+    const fam = obj.font || 'sans-serif';
+    ctx.__fam = fam;
+    ctx.__weight = pre.length ? pre.join(' ') + ' ' : '';
+    return (pre.length ? pre.join(' ') + ' ' : '') + px + 'px ' + fam;
+  }
+
+  // 小型大写：小写字母 → 略小的全大写，原大写保持原尺寸
+  function drawSmallCaps(text, fs) {
+    const small = fs * 0.78;
+    const align = ctx.textAlign;
+    // 先量总宽以便按对齐方式定位起点
+    let total = 0;
+    for (const ch of text) {
+      const lower = ch.toLowerCase() === ch && ch.toUpperCase() !== ch;
+      ctx.font = (lower ? small : fs) + 'px ' + (ctx.__fam || 'sans-serif');
+      total += ctx.measureText(ch.toUpperCase()).width;
+    }
+    let x = 0;
+    if (align === 'center') x = -total / 2;
+    else if (align === 'right') x = -total;
+    for (const ch of text) {
+      const lower = ch.toLowerCase() === ch && ch.toUpperCase() !== ch;
+      const size = lower ? small : fs;
+      ctx.font = (ctx.__weight || '') + size + 'px ' + (ctx.__fam || 'sans-serif');
+      const up = ch.toUpperCase();
+      const w = ctx.measureText(up).width;
+      // 小写字母基线略上移，视觉上与大写对齐
+      ctx.fillText(up, x, lower ? (fs - small) * 0.36 : 0);
+      x += w;
+    }
+  }
+
+  // 标尺：p1 是零点，沿 p1→p2 每 scaleInterval 一格；5 格中刻度、10 格长刻度并标数。
+  // 原版把刻度固定画在「朝上」的那一侧，并让数字随方向转正 —— 直接照搬它的四象限分支。
+  function drawRuler(obj, hl) {
+    const A = obj.p1, B = obj.p2;
+    const s = state.cam.scale;
+    const len = O.vec.dist(A, B);
+    if (len < 1e-6) { sq(A, 3, hl || T().dim); return; }
+    const par = { x: (B.x - A.x) / len, y: (B.y - A.y) / len };
+    const per = { x: par.y, y: -par.x };            // 原版法向：与平面的 perp 反号
+    const ang = Math.atan2(B.y - A.y, B.x - A.x);
+    const step = Math.max(0.5, obj.scaleInterval ?? 10);
+
+    let dir, lenLong, textAng, align, baseline;
+    if (ang > -Math.PI * 0.25 && ang <= Math.PI * 0.25) {          // ↘~↗
+      dir = -1; lenLong = 20; textAng = ang; align = 'center'; baseline = 'top';
+    } else if (ang > -Math.PI * 0.75 && ang <= -Math.PI * 0.25) {   // ↗~↖
+      dir = 1; lenLong = 15; textAng = ang + Math.PI * 0.5; align = 'right'; baseline = 'middle';
+    } else if (ang > Math.PI * 0.75 || ang <= -Math.PI * 0.75) {    // ↖~↙
+      dir = 1; lenLong = 20; textAng = ang - Math.PI; align = 'center'; baseline = 'top';
+    } else {                                                        // ↙~↘
+      dir = -1; lenLong = 15; textAng = ang - Math.PI * 0.5; align = 'right'; baseline = 'middle';
+    }
+
+    const col = hl || T().dim;
+    additive(isDarkBg());
+    ctx.strokeStyle = col; ctx.fillStyle = col;
+    ctx.lineWidth = W_RULER;
+    ctx.font = (14 * s) + 'px Arial, sans-serif';
+    const A0 = w2s(A), B0 = w2s(B);
+    ctx.beginPath();
+    ctx.moveTo(A0.x, A0.y); ctx.lineTo(B0.x, B0.y);
+    const n = Math.floor(len / step + 1e-9);
+    for (let k = 0; k <= n; k++) {
+      const d = k * step;
+      const base = w2s(O.vec.add(A, O.vec.mul(par, d)));
+      // 刻度一律「从主线出发」，长度按 长/中/短 三档
+      const L = (k % 10 === 0) ? lenLong : (k % 5 === 0) ? 15 : 10;
+      const tip = { x: base.x + dir * L * per.x * s, y: base.y + dir * L * per.y * s };
+      ctx.moveTo(base.x, base.y);
+      ctx.lineTo(tip.x, tip.y);
+      if (k % 10 === 0 && obj.showNumbers !== false) {
+        ctx.save();
+        ctx.translate(tip.x, tip.y);
+        ctx.rotate(textAng);
+        ctx.textAlign = align; ctx.textBaseline = baseline;
+        ctx.fillText(String(k * step), 0, 0);
+        ctx.restore();
+      }
+    }
+    ctx.stroke();
+    additive(false);
+  }
+
+  // 量角器：整圆刻度，零点由 p1→p2 决定，半径 = |p2−p1|。
+  // 原版没有内圈、没有零点指示线；刻度随半径自动降级（1°→2°→5°→10°）。
+  function drawProtractor(obj, hl) {
+    const C = obj.p1, Z = obj.p2;
+    const s = state.cam.scale;
+    const R = O.vec.dist(C, Z);
+    if (R < 1e-6) return;
+    let step = Math.max(1, Math.min(30, obj.step ?? 1));
+    let len = 10, lenMid = 15, lenLong = 20, font = 14;
+    const widthLimit = 5 / Math.max(1e-6, 1);      // 原版 scale_width_limit（lengthScale = 1）
+    if (R * step * Math.PI / 180 < widthLimit) step = Math.max(step, 2);
+    if (R * step * Math.PI / 180 < widthLimit) { step = Math.max(step, 5); len = 5; lenMid = 8; lenLong = 10; font = 10; }
+    if (R * step * Math.PI / 180 < widthLimit) step = Math.max(step, 10);
+
+    const col = hl || T().dim;
+    const C0 = w2s(C);
+    additive(isDarkBg());
+    ctx.strokeStyle = col; ctx.fillStyle = col;
+    ctx.lineWidth = W_RULER;
+    ctx.font = 'bold ' + (font * s) + 'px Arial, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    const a0 = Math.atan2(Z.y - C.y, Z.x - C.x);
+    ctx.beginPath();
+    ctx.arc(C0.x, C0.y, R * s, 0, Math.PI * 2);
+    const mid = step * 5, lng = step * 10;
+    for (let d = 0; d < 360; d += step) {
+      const ang = a0 + d * Math.PI / 180;
+      // 角度沿 p1→p2 方向起算，符号与原版一致（屏幕坐标顺时针为正）
+      const ex = C0.x + R * s * Math.cos(ang), ey = C0.y + R * s * Math.sin(ang);
+      ctx.moveTo(ex, ey);
+      const L = (d % lng === 0) ? lenLong : (d % mid === 0) ? lenMid : len;
+      const tx = C0.x + (R * s - L * s) * Math.cos(ang);
+      const ty = C0.y + (R * s - L * s) * Math.sin(ang);
+      ctx.lineTo(tx, ty);
+      if (d % lng === 0 && obj.showNumbers !== false) {
+        ctx.save();
+        ctx.translate(tx, ty);
+        ctx.rotate(ang + Math.PI * 0.5);
+        ctx.fillText(String(d > 180 ? 360 - d : d), 0, 0);
+        ctx.restore();
+      }
+    }
+    ctx.stroke();
+    additive(false);
+    sq(C, 3, T().dim);                        // 圆心点（原版 centerPoint）
+    if (hl) sq(Z, 5, T().select);              // 悬停/选中时标出半径端点
+  }
+  // 方程/参数曲线写错时的画布提示（函数本身没有位置可依，挂在第一个点上）
+  function markCurveError(obj) {
+    const base = obj.p1 || obj.origin || (obj.pieces && obj.pieces[0] && obj.pieces[0].at) || { x: 0, y: 0 };
+    const P = w2s(base);
+    ctx.save();
+    ctx.fillStyle = T().warn;
+    ctx.beginPath();
+    ctx.moveTo(P.x, P.y - 16); ctx.lineTo(P.x + 7, P.y - 4); ctx.lineTo(P.x - 7, P.y - 4);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = T().canvasBg;
+    ctx.font = 'bold 9px sans-serif';
+    ctx.fillText('!', P.x - 2, P.y - 7);
+    ctx.fillStyle = T().warn;
+    ctx.font = '11px sans-serif';
+    ctx.fillText('曲线方程有误', P.x + 12, P.y - 6);
+    ctx.restore();
+  }
+
+  function cssWavelength(wl) {
+    const c = O.wavelengthToColor(wl, 1, true);
+    return `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`;
+  }
+
+  /* ===================== 绘制常量与通用件（按原版对齐） =====================
+     原版画布本身带 scale 变换、lengthScale 恒为 1，所以主题里的 width/size
+     都是**屏幕像素**。我们直接在屏幕坐标里画，下面这些宽度就是裸数字：
+     乘 scale 会让镜面放大时糊成厚带、缩小时细成虚线，观感就与原版不同了。
+     点标记也一律是 size×size 的实心方块（原版 drawPoint 用 fillRect，不是圆）。 */
+  const W_MIRROR = 1, W_SPLITTER = 1, W_BLOCKER = 3, W_GRATING = 2,
+    W_CUSTOM = 2, W_DECO = 1, W_DETECTOR = 1, W_RULER = 1;
+  const SZ_SOURCE = 5, SZ_DIR = 3, SZ_CENTER = 3;
+  const ARROW_SZ = 5;                    // idealCurveArrow.size / 2
+  const IDEAL_W = 4;                     // 理想透镜线宽 = idealCurveArrow.size/5*2
+
+  function sq(p, size, fill) {
+    const P = w2s(p);
+    ctx.fillStyle = fill;
+    ctx.fillRect(P.x - size / 2, P.y - size / 2, size, size);
+  }
+  // 深色底用加法混合（原版：背景为纯黑时一律 lighter），浅底用普通混合
+  function isDarkBg() { return (state.settings.theme || 'dark') !== 'light'; }
+  function additive(on) { ctx.globalCompositeOperation = on ? 'lighter' : 'source-over'; }
+
+  // 从屏幕点 A 到 B 的直线（宽度单位：像素）
+  function seg(A, B, width) {
+    ctx.lineWidth = width;
+    ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+  }
+
+  /* 半平面玻璃：沿 p1→p2 的**左侧**（+perp 方向，也就是引擎认定的"材料侧"）
+     铺满半个平面。原版用一个超大的平行四边形一次 fill 出来，边界不描边，
+     靠填充的边沿显示分界 —— 之前画成"两个三角形"是因为四边形顶点顺序错了。 */
+  function halfPlaneQuad(obj) {
+    const t = O.vec.norm(O.vec.sub(obj.p2, obj.p1));
+    const nL = O.vec.perp(t);
+    const c = O.vec.mid(obj.p1, obj.p2);
+    // 足够大：把当前视口整个包进去（缩放越小需要越大）
+    const D = (Math.abs(c.x) + Math.abs(c.y) + (W + H) / Math.max(1e-6, state.cam.scale)) * 1.5 + 1000;
+    const A = O.vec.sub(c, O.vec.mul(t, D));
+    const B = O.vec.add(c, O.vec.mul(t, D));
+    return [A, B, O.vec.add(B, O.vec.mul(nL, D)), O.vec.add(A, O.vec.mul(nL, D))];
+  }
+
+  /* 理想元件（理想透镜 / 理想镜）：
+       主体线 + 中点垂直短刻 + 两端实心三角箭头。
+     原版把焦距写进线宽与不透明度：焦距越短越粗越实；正焦距箭头朝外、负焦距朝内。
+     透镜线宽 = idealCurveArrow.size/5*2 = 4px，镜线宽 = mirror.width = 1px。 */
+  function drawIdeal(obj, kind, hl) {
+    const A = w2s(obj.p1), B = w2s(obj.p2);
+    const len = Math.hypot(B.x - A.x, B.y - A.y);
+    if (len < 1e-6) { sq(obj.p1, SZ_SOURCE, T().dim); return; }
+    const parx = (B.x - A.x) / len, pary = (B.y - A.y) / len;
+    const perx = pary, pery = -parx;               // 原版法向
+    const f = obj.focalLength || 0;
+
+    if (kind === 'lens') {
+      ctx.strokeStyle = hl || T().idealBody;
+      ctx.globalAlpha = 1 / (Math.abs(f) / 100 + 1);
+      seg(A, B, IDEAL_W);
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.strokeStyle = hl || T().mirror;
+      seg(A, B, W_MIRROR);
+    }
+
+    // 中点垂直短刻（idealCurveCenter：白色，线宽 1）
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+    const cs = kind === 'lens' ? ARROW_SZ / 5 : 1;
+    ctx.strokeStyle = hl || T().handleInk;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(mx - perx * cs, my - pery * cs);
+    ctx.lineTo(mx + perx * cs, my + pery * cs);
+    ctx.stroke();
+
+    // 两端实心三角箭头：p1 用 −par，p2 用 +par；f>0 朝外、f<0 朝内
+    const sgn = f > 0 ? 1 : (f < 0 ? -1 : 0);
+    if (sgn) {
+      ctx.fillStyle = hl || T().ideal;
+      for (const e of [0, 1]) {
+        const px = e ? B.x : A.x, py = e ? B.y : A.y;
+        const d = (e ? 1 : -1) * sgn;              // 尖端方向
+        const tipX = px + d * parx * ARROW_SZ, tipY = py + d * pary * ARROW_SZ;
+        const baseX = px - d * parx * ARROW_SZ, baseY = py - d * pary * ARROW_SZ;
+        ctx.beginPath();
+        ctx.moveTo(tipX, tipY);
+        ctx.lineTo(baseX + perx * ARROW_SZ, baseY + pery * ARROW_SZ);
+        ctx.lineTo(baseX - perx * ARROW_SZ, baseY - pery * ARROW_SZ);
+        ctx.closePath(); ctx.fill();
+      }
+    }
+
+    // 选中/悬停：标出两侧焦点（原版 hover 时的洋红方点）
+    if (hl && f) {
+      const s = state.cam.scale;
+      ctx.fillStyle = T().select;
+      for (const d of [1, -1]) {
+        const fx = mx + perx * f * s * d, fy = my + pery * f * s * d;
+        ctx.fillRect(fx - 1.5, fy - 1.5, 3, 3);
+      }
+    }
+  }
+
+  // 光栅类：主刻线用虚线（占空比 = 缝宽比），弧面光栅叠在同一条弧上
+  function gratingDash(slitRatio, custom) {
+    const sr = Math.max(0.02, Math.min(0.98, slitRatio ?? 0.5));
+    return custom ? [2, 2] : [2 * 2 * (1 - sr), 2 * 2 * sr];
+  }
+
+  /* 标注字号：随缩放变大但封顶，免得放大到 3 倍时一行字糊住整个板 */
+  function clampFont() {
+    return Math.max(11, Math.min(20, 13 * (state.cam.scale || 1)));
+  }
+
+  /* 正交百叶板：两片玻璃板贴合，每片里密排着垂直于板面的镜面条，两片的条方向正交。
+     2D 是侧视，只能看到「一层」的条：它们垂直于板面、沿板长方向排列 —— 画成梳齿。
+     另一层的条同样垂直板面，但沿纵深方向排列，侧视里正好投影成板中央的一条线，
+     所以画面读成「梳齿 + 中脊」，抬头看就知道是两个方向。
+
+     尺度问题必须直说：默认 t=3、p=0.3 相对几十上百的板长仍是小的，
+     按真实尺寸画什么也看不见。所以厚度取最小可视宽度、条数封顶后按视觉间距摊开，
+     是**示意**画法；真实数值始终在右侧面板与悬停标签里。
+     悬停/选中时在板端标出 0 次反射那一档的窗口半角 atan(间距/厚度)，
+     免得用户以为画的就是真实密度。 */
+  function drawLouver(obj, hl) {
+    const A = w2s(obj.p1), B = w2s(obj.p2);
+    const s = state.cam.scale;
+    const L = Math.hypot(B.x - A.x, B.y - A.y);
+    if (L < 1e-6) { sq(obj.p1, SZ_SOURCE, hl || T().dim); return; }
+    const ux = (B.x - A.x) / L, uy = (B.y - A.y) / L;
+    const nx = -uy, ny = ux;
+    const th = Math.abs(obj.thickness ?? 3);
+    const sp = Math.max(1e-9, Math.abs(obj.spacing ?? 0.3));
+
+    const halfPx = Math.max(3, Math.min(13, th * s));     // 单层厚度的可视半宽
+    const pA1 = { x: A.x + nx * halfPx, y: A.y + ny * halfPx };
+    const pB1 = { x: B.x + nx * halfPx, y: B.y + ny * halfPx };
+    const pA2 = { x: A.x - nx * halfPx, y: A.y - ny * halfPx };
+    const pB2 = { x: B.x - nx * halfPx, y: B.y - ny * halfPx };
+
+    // 板体：只填充不描边（与其它玻璃一致）
+    ctx.beginPath();
+    ctx.moveTo(pA1.x, pA1.y); ctx.lineTo(pB1.x, pB1.y);
+    ctx.lineTo(pB2.x, pB2.y); ctx.lineTo(pA2.x, pA2.y);
+    ctx.closePath();
+    ctx.fillStyle = glassFillOf(obj);
+    ctx.fill();
+
+    // 两层的边界（板面）
+    ctx.strokeStyle = hl || T().glass;
+    ctx.lineWidth = W_MIRROR;
+    ctx.beginPath();
+    ctx.moveTo(pA1.x, pA1.y); ctx.lineTo(pB1.x, pB1.y);
+    ctx.moveTo(pA2.x, pA2.y); ctx.lineTo(pB2.x, pB2.y);
+    ctx.stroke();
+
+    // 第二层（正交层）在侧视里的投影：它是沿纵深排列的，投影成板中央一条线。
+    // 用另一种颜色、画在第一层之下，两层的"十字关系"才读得出来。
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.globalAlpha = 0.85;
+    ctx.strokeStyle = hl || T().teal;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y);
+    ctx.stroke();
+    ctx.restore();
+
+    // 第一层的镜面条：真实的条数可能上百，画出来只会糊成一块，所以封顶后按视觉间距摊开
+    const nSlat = Math.max(2, Math.min(48, Math.round(L / Math.max(1e-6, sp * s))));
+    ctx.strokeStyle = hl || T().mirror;
+    ctx.lineWidth = W_MIRROR;
+    ctx.beginPath();
+    for (let i = 0; i <= nSlat; i++) {
+      const t = i / nSlat;
+      const cx = A.x + (B.x - A.x) * t, cy = A.y + (B.y - A.y) * t;
+      ctx.moveTo(cx + nx * halfPx * 0.92, cy + ny * halfPx * 0.92);
+      ctx.lineTo(cx - nx * halfPx * 0.92, cy - ny * halfPx * 0.92);
+    }
+    ctx.stroke();
+
+    // 悬停 / 选中：标出真实透光半角
+    if (hl) {
+      const deg = Math.atan(sp / Math.max(1e-9, th)) * 180 / Math.PI;
+      ctx.save();
+      ctx.fillStyle = hl;
+      ctx.font = clampFont() + 'px Arial, sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      // 标在板端外侧一点，避开 p2 手柄
+      ctx.fillText('±' + deg.toFixed(0) + '°', B.x + ux * (halfPx + 14), B.y + uy * (halfPx + 14));
+      ctx.restore();
+    }
+  }
+  /* 单层百叶（正交百叶的其中一层，可调叶片姿态）
+     ------------------------------------------------------------
+     两种姿态差别很大，画法必须让这一差别一眼看得出来：
+
+     · blade（叶片倾角）= 叶片展向从板法线偏开 β，**在剖面内**。
+       侧视里直接看得见：叶片从「垂直板面」倒成斜的，透光窗整体偏到一侧。
+       画法上取 shift = halfPx·tanβ·cosψ —— 用可视半宽反算偏移，
+       保证「画出来的倾角」就等于 β，不受厚度被放大的影响。
+
+     · azimuth（叶片方位）= 叶片绕板面法线转到 ψ，**在板面内**。
+       它把叶片一排排从「沿板长」倒向「沿纵深」，侧视里没有任何变化，
+       但可见间距变成 p/|cosψ|：ψ→90° 时疏到看不见，正是"沿纵深排、2D 不挡光"。
+       所以 ψ 接近 90° 时不画梳齿，改在选中时标一句提示，免得用户以为画错了。 */
+  function drawLouver1(obj, hl) {
+    const A = w2s(obj.p1), B = w2s(obj.p2);
+    const s = state.cam.scale;
+    const L = Math.hypot(B.x - A.x, B.y - A.y);
+    if (L < 1e-6) { sq(obj.p1, SZ_SOURCE, hl || T().dim); return; }
+    const ux = (B.x - A.x) / L, uy = (B.y - A.y) / L;
+    const nx = -uy, ny = ux;
+    const th = Math.abs(obj.thickness ?? 3);
+    const sp = Math.max(1e-9, Math.abs(obj.spacing ?? 0.3));
+    const beta = (obj.blade ?? 0) * Math.PI / 180;
+    const psi = (obj.azimuth ?? 0) * Math.PI / 180;
+    const cosP = Math.cos(psi);
+    const vis = Math.abs(cosP);                 // 板面内方向在侧视里的投影系数
+
+    const halfPx = Math.max(3, Math.min(13, th * s));
+    const pA1 = { x: A.x + nx * halfPx, y: A.y + ny * halfPx };
+    const pB1 = { x: B.x + nx * halfPx, y: B.y + ny * halfPx };
+    const pA2 = { x: A.x - nx * halfPx, y: A.y - ny * halfPx };
+    const pB2 = { x: B.x - nx * halfPx, y: B.y - ny * halfPx };
+
+    // 板体：只填充不描边（与其它玻璃一致）
+    ctx.beginPath();
+    ctx.moveTo(pA1.x, pA1.y); ctx.lineTo(pB1.x, pB1.y);
+    ctx.lineTo(pB2.x, pB2.y); ctx.lineTo(pA2.x, pA2.y);
+    ctx.closePath();
+    ctx.fillStyle = glassFillOf(obj);
+    ctx.fill();
+
+    // 两个板面
+    ctx.strokeStyle = hl || T().glass;
+    ctx.lineWidth = W_MIRROR;
+    ctx.beginPath();
+    ctx.moveTo(pA1.x, pA1.y); ctx.lineTo(pB1.x, pB1.y);
+    ctx.moveTo(pA2.x, pA2.y); ctx.lineTo(pB2.x, pB2.y);
+    ctx.stroke();
+
+    // 叶片：真实条数可能上百，封顶后按视觉间距摊开（同正交百叶的取舍）
+    const shift = halfPx * Math.tan(beta) * vis;         // 叶片两端沿板长方向的相对偏移
+    const spVis = sp / Math.max(1e-3, vis);              // 投影后的可见间距
+    const nSlatRaw = Math.round(L / Math.max(1e-6, spVis * s));
+    if (vis > 0.04 && nSlatRaw >= 1) {
+      const nSlat = Math.max(1, Math.min(48, nSlatRaw));
+      ctx.strokeStyle = hl || T().mirror;
+      ctx.lineWidth = W_MIRROR;
+      ctx.beginPath();
+      for (let i = 0; i <= nSlat; i++) {
+        const t = i / nSlat;
+        const cx = A.x + (B.x - A.x) * t, cy = A.y + (B.y - A.y) * t;
+        // 一端贴前面、一端贴后面，沿板长错开 shift（β=0 时就是垂直板面的直条）
+        const ax = cx - ux * shift + nx * halfPx * 0.92, ay = cy - uy * shift + ny * halfPx * 0.92;
+        const bx = cx + ux * shift - nx * halfPx * 0.92, by = cy + uy * shift - ny * halfPx * 0.92;
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+      }
+      ctx.stroke();
+    }
+
+    // 悬停 / 选中：标出姿态。数字每次重绘实时算，不写死
+    if (hl) {
+      const bDeg = Math.round((obj.blade ?? 0) * 10) / 10;
+      const aDeg = Math.round((obj.azimuth ?? 0) * 10) / 10;
+      let txt = '叶片 ' + bDeg + '°';
+      if (Math.abs(aDeg) > 0.05) txt += ' / 方位 ' + aDeg + '°';
+      if (vis <= 0.04) txt += '（沿纵深，侧视不挡光）';
+      ctx.save();
+      ctx.fillStyle = hl;
+      ctx.font = clampFont() + 'px Arial, sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(txt, B.x + ux * (halfPx + 14), B.y + uy * (halfPx + 14));
+      ctx.restore();
+    }
+  }
+  /* 元件绘制。每个分支都对齐原版 draw() 的形态：
+     线条（无描边的只填充玻璃）、点标记用方块、装饰性辅助线（刻度/圆心/轴线）
+     一概不加 —— 那些是之前自己加的，和原版长得不一样。 */
+  function drawElement(obj, selected, hovered) {
+    const s = state.cam.scale;
+    const hl = selected ? T().select : hovered ? T().hover : null;
+    const hi = (base) => hl || base;
+    const simCol = !!state.settings.simulateColors;
+
+    switch (obj.type) {
+      /* ---------------- 光源 ---------------- */
+      case 'singleRay': {
+        // 原版：起点 5px 方点 + 方向点 3px 方点，中间**不画线**
+        const c = simCol ? cssWavelength(obj.wavelength) : T().source;
+        sq(obj.p1, SZ_SOURCE, hi(c));
+        sq(obj.p2, SZ_DIR, hi(T().sourceDir));
+        break;
+      }
+      case 'pointSource': {
+        const c = simCol ? cssWavelength(obj.wavelength) : T().source;
+        sq({ x: obj.x, y: obj.y }, SZ_SOURCE, hi(c));
+        if (simCol) sq({ x: obj.x, y: obj.y }, SZ_CENTER, '#ffffff');
+        break;
+      }
+      case 'angleSource': {
+        // 原版：发光点是方点，另有一个方向点（我们把它放在旋转手柄的位置上）
+        const c = simCol ? cssWavelength(obj.wavelength) : T().source;
+        const a = sourceAimAngle(obj);
+        const R = 70 / (s || 1);
+        sq({ x: obj.x, y: obj.y }, SZ_SOURCE, hi(c));
+        sq({ x: obj.x + R * Math.sin(a), y: obj.y + R * Math.cos(a) }, SZ_DIR, hi(T().sourceDir));
+        break;
+      }
+      case 'beam': {
+        /* 原版：一条"发光条"沿法向偏移 2px 画在一侧（宽 4px），
+           口径本身画成 2px 的灰色挡板 —— 合起来才像一支有外壳的光束。 */
+        const A = w2s(obj.p1), B = w2s(obj.p2);
+        const aL = Math.atan2(A.x - B.x, A.y - B.y) - Math.PI / 2;
+        const ox = Math.sin(aL) * 2, oy = Math.cos(aL) * 2;
+        ctx.lineCap = 'butt';
+        ctx.strokeStyle = hi(simCol ? cssWavelength(obj.wavelength) : T().source);
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(A.x + ox, A.y + oy); ctx.lineTo(B.x + ox, B.y + oy);
+        ctx.stroke();
+        ctx.strokeStyle = hi(T().dim);
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+        ctx.lineCap = 'butt';
+        break;
+      }
+
+      /* ---------------- 镜 ---------------- */
+      case 'mirror':
+        line(obj.p1, obj.p2, hi(T().mirror), W_MIRROR);
+        break;
+      case 'arcMirror':
+        strokePoly(O.arcPoints(obj, 64), hi(T().mirror), W_MIRROR, false);
+        break;
+      case 'parabolicMirror': {
+        strokePoly(parabolaPts(obj), hi(T().mirror), W_MIRROR, false);
+        // 原版只在悬停时点出焦点；曲率手柄（空心圆）在选中/悬停时由手柄层绘制
+        if (hl) {
+          const fr = O.parabolaFrame(obj);
+          sq(O.vec.add(fr.V, O.vec.mul(fr.axis, fr.f)), SZ_DIR, hl);
+        }
+        break;
+      }
+      case 'idealLens': drawIdeal(obj, 'lens', hl); break;
+      case 'idealMirror': drawIdeal(obj, 'mirror', hl); break;
+      case 'beamSplitter': {
+        line(obj.p1, obj.p2, hi(T().purple), W_SPLITTER);
+        if (simCol && obj.wavelength) {
+          // 只让某一波长通过时，原版在原线上叠一条同色虚线
+          ctx.save();
+          ctx.setLineDash([15, 15]);
+          line(obj.p1, obj.p2, hi(cssWavelength(obj.wavelength)), W_SPLITTER);
+          ctx.restore();
+        }
+        break;
+      }
+      case 'customMirror':
+        strokePoly(O.fnCurvePoints(obj), hi(T().mirror), W_MIRROR, false);
+        if (obj._curveError) markCurveError(obj);
+        break;
+      case 'paramMirror':
+        strokePoly(O.paramCurvePoints(obj), hi(T().mirror), W_MIRROR, false);
+        if (obj._curveError) markCurveError(obj);
+        break;
+      case 'curveMirror':
+        strokePoly(O.buildCurvePts(obj), hi(T().mirror), W_MIRROR, false);
+        break;
+      case 'concaveDiffractionGrating': {
+        // 原版：灰色实线弧 + 棕色虚线弧叠在同一段弧上
+        const c = w2s(obj.center), r = obj.radius * s;
+        ctx.strokeStyle = hi(T().mirror); ctx.lineWidth = W_MIRROR;
+        ctx.beginPath(); ctx.arc(c.x, c.y, r, obj.a1, obj.a2, !obj.ccw); ctx.stroke();
+        ctx.strokeStyle = hi(T().teal); ctx.lineWidth = W_GRATING;
+        ctx.lineCap = 'butt';
+        ctx.setLineDash(gratingDash(obj.slitRatio, obj.customBrightness));
+        ctx.beginPath(); ctx.arc(c.x, c.y, r, obj.a1, obj.a2, !obj.ccw); ctx.stroke();
+        ctx.setLineDash([]);
+        break;
+      }
+
+      /* ---------------- 玻璃 ---------------- */
+      case 'planeInterface': {
+        // 半平面：只填充，不描边（边界由填充边沿显示）
+        fillPoly(halfPlaneQuad(obj), glassFillOf(obj));
+        if (hl) { sq(obj.p1, 3, hl); sq(obj.p2, 3, hl); }
+        break;
+      }
+      case 'circleGlass': {
+        const c = w2s(obj.center);
+        ctx.fillStyle = glassFillOf(obj);
+        ctx.beginPath(); ctx.arc(c.x, c.y, obj.radius * s, 0, 2 * Math.PI); ctx.fill();
+        sq(obj.center, SZ_CENTER, hi(T().sourceDir));   // 原版圆心红点
+        break;
+      }
+      case 'glassBlock': {
+        fillPoly(O.pathPolyline(obj.verts), glassFillOf(obj));
+        break;
+      }
+      case 'sphericalLens': {
+        // 轮廓由引擎生成（真球面 + 边缘），填充与求交同源；原版无描边、无轴线
+        const verts = obj.verts || O.sphericalLensVerts(obj) || [];
+        if (verts.length > 2) fillPoly(O.pathPolyline(verts), glassFillOf(obj));
+        break;
+      }
+      case 'customGlass': {
+        const cp = O.fnCurvePoints(obj);
+        if (cp.length > 1) fillPoly(O.fnCurveVerts(obj), glassFillOf(obj));
+        if (obj._curveError) markCurveError(obj);
+        break;
+      }
+      case 'paramGlass': {
+        const pp = O.paramCurvePoints(obj);
+        if (pp.length > 1) fillPoly(O.paramCurveVerts(obj), glassFillOf(obj));
+        if (obj._curveError) markCurveError(obj);
+        break;
+      }
+      case 'louver':
+        drawLouver(obj, hl);
+        break;
+      case 'louver1':
+        drawLouver1(obj, hl);
+        break;
+
+      /* ---------------- 阻挡 ---------------- */
+      case 'blocker':
+        line(obj.p1, obj.p2, hi(T().blocker), W_BLOCKER);
+        break;
+      case 'circleBlocker': {
+        // 原版：只描边、不填充，圆心有红点
+        const c = w2s(obj.center);
+        ctx.strokeStyle = hi(T().blocker); ctx.lineWidth = W_BLOCKER;
+        ctx.beginPath(); ctx.arc(c.x, c.y, obj.radius * s, 0, 2 * Math.PI); ctx.stroke();
+        sq(obj.center, SZ_CENTER, hi(T().sourceDir));
+        break;
+      }
+      case 'aperture': {
+        const t = O.vec.norm(O.vec.sub(obj.p2, obj.p1));
+        const L = O.vec.dist(obj.p1, obj.p2);
+        const g = obj.gap * L / 2;
+        const mid = O.vec.mid(obj.p1, obj.p2);
+        line(obj.p1, O.vec.add(mid, O.vec.mul(t, -g)), hi(T().blocker), W_BLOCKER);
+        line(O.vec.add(mid, O.vec.mul(t, g)), obj.p2, hi(T().blocker), W_BLOCKER);
+        break;
+      }
+      case 'grating': {
+        // 原版：反射式先画一条镜面实线，再叠虚线刻线（占空比由缝宽比决定）
+        if (obj.mirrored) line(obj.p1, obj.p2, hi(T().mirror), W_MIRROR);
+        ctx.save();
+        ctx.strokeStyle = hi(T().teal);
+        ctx.lineWidth = W_GRATING;
+        ctx.lineCap = 'butt';
+        ctx.setLineDash(gratingDash(obj.slitRatio, obj.customBrightness));
+        line(obj.p1, obj.p2, hi(T().teal), W_GRATING);
+        ctx.restore();
+        break;
+      }
+
+      /* ---------------- 其他 ---------------- */
+      case 'detector': {
+        // 虚线本体 + 读数（原版把 P / F⊥ / F∥ 直接写在 p2 处）
+        additive(isDarkBg());
+        ctx.save();
+        ctx.setLineDash([5, 5]);
+        line(obj.p1, obj.p2, hi(T().green), W_DETECTOR);
+        if (!obj.twoSided) {
+          const A = w2s(obj.p1), B = w2s(obj.p2);
+          const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1;
+          const px = -dy / L, py = dx / L;
+          ctx.setLineDash([1, 2]);
+          ctx.strokeStyle = hi(T().green);
+          ctx.lineWidth = W_DETECTOR;
+          ctx.beginPath();
+          ctx.moveTo(A.x - px * 2, A.y - py * 2);
+          ctx.lineTo(B.x - px * 2, B.y - py * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+        additive(false);
+        {
+          const st = detStats(obj);
+          const P = st.ps + st.pp;
+          const B = w2s(obj.p2);
+          ctx.save();
+          ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+          ctx.font = (16 * s) + 'px Arial, sans-serif';
+          ctx.fillStyle = hi(T().dim);
+          ctx.fillText('P=' + P.toFixed(2), B.x, B.y);
+          ctx.fillText('F⊥=' + st.ps.toFixed(2), B.x, B.y + 20 * s);
+          ctx.fillText('F∥=' + st.pp.toFixed(2), B.x, B.y + 40 * s);
+          ctx.restore();
+        }
+        break;
+      }
+      case 'ruler':
+        drawRuler(obj, hl);
+        break;
+      case 'protractor':
+        drawProtractor(obj, hl);
+        break;
+      case 'textLabel': {
+        const P = w2s({ x: obj.x, y: obj.y });
+        const fs = (obj.fontSize || 24) * s;
+        ctx.save();
+        ctx.fillStyle = hi(obj.color || T().text);
+        ctx.font = fontCss(obj, fs);
+        ctx.textAlign = ({ left: 'left', center: 'center', right: 'right' })[obj.alignment] || 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.translate(P.x, P.y);
+        ctx.rotate(-(obj.angle || 0) * Math.PI / 180);   // 原版：角度逆时针为正
+        const lines = String(obj.text ?? '').split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          if (obj.smallCaps) drawSmallCaps(lines[i], fs);
+          else ctx.fillText(lines[i], 0, i * fs * 1.15);
+        }
+        ctx.restore();
+        break;
+      }
+      case 'lineArrow': {
+        // 原版：一条线 + 两道 30° 短线组成的箭头
+        const col = hi(obj.color || T().textSoft);
+        const A = w2s(obj.p1), B = w2s(obj.p2);
+        const head = (from, to) => {
+          const ang = Math.atan2(to.y - from.y, to.x - from.x);
+          const len = Math.max(W_DECO * 5, 10);
+          ctx.beginPath();
+          ctx.moveTo(to.x, to.y);
+          ctx.lineTo(to.x - len * Math.cos(ang - Math.PI / 6), to.y - len * Math.sin(ang - Math.PI / 6));
+          ctx.moveTo(to.x, to.y);
+          ctx.lineTo(to.x - len * Math.cos(ang + Math.PI / 6), to.y - len * Math.sin(ang + Math.PI / 6));
+          ctx.stroke();
+        };
+        ctx.strokeStyle = col; ctx.lineWidth = W_DECO;
+        ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+        if (obj.arrow !== false) head(A, B);
+        if (obj.backArrow) head(B, A);
+        break;
+      }
+      case 'drawing': {
+        const col = hi(obj.color || T().textSoft);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = obj.width || 3;
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        for (const stk of (obj.strokes || [])) {
+          if (!stk || !stk.length) continue;
+          if (stk.length === 1) { sq(stk[0], (obj.width || 3), col); continue; }
+          const P = polyPts(stk);
+          ctx.beginPath(); ctx.moveTo(P[0].x, P[0].y);
+          for (let i = 1; i < P.length; i++) ctx.lineTo(P[i].x, P[i].y);
+          ctx.stroke();
+        }
+        ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
+        break;
+      }
+      case 'customSurface': {
+        /* 原版：双面 → 一条 2px 实线；单面 → 半宽实线 + 半宽虚线偏移到"被忽略"那一侧 */
+        const pts = O.buildCurvePts(obj);
+        const col = hi(T().purple);
+        if (obj.twoSided !== false) {
+          strokePoly(pts, col, W_CUSTOM, false);
+        } else {
+          strokePoly(pts, col, W_CUSTOM / 2, false);
+          ctx.save();
+          ctx.setLineDash([2, 2]);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = W_CUSTOM / 2;
+          ctx.beginPath();
+          const P = polyPts(pts);
+          for (let i = 0; i < P.length; i++) {
+            const q = i + 1 < P.length ? P[i + 1] : P[i];
+            const p0 = P[i];
+            const dx = q.x - p0.x, dy = q.y - p0.y, L = Math.hypot(dx, dy) || 1;
+            const ox = -(-dy / L) * (W_CUSTOM / 2), oy = -(dx / L) * (W_CUSTOM / 2);
+            if (i === 0) ctx.moveTo(p0.x + ox, p0.y + oy);
+            else ctx.lineTo(p0.x + ox, p0.y + oy);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+        break;
+      }
+    }
+  }
+
+  // 锁定 / 公式出错的小标记，画在元件包围盒右上角
+  function drawBadges(obj) {
+    if (!obj || (!obj.locked && !obj.error)) return;
+    const b = objBounds(obj);
+    if (!b || !isFinite(b.maxx)) return;
+    const P = w2s({ x: b.maxx, y: b.miny });
+    let x = P.x + 7;
+    if (obj.locked) {
+      ctx.save();
+      ctx.strokeStyle = T().dim;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.rect(x, P.y - 9, 9, 7); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + 4.5, P.y - 9, 3.2, Math.PI, 0); ctx.stroke();
+      ctx.restore();
+      x += 14;
+    }
+    if (obj.error) {
+      ctx.save();
+      ctx.fillStyle = T().select;
+      ctx.beginPath(); ctx.arc(x + 4.5, P.y - 4, 4.6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = T().canvasBg;
+      ctx.font = 'bold 8px sans-serif';
+      ctx.fillText('!', x + 3, P.y - 1.2);
+      ctx.restore();
+    }
+  }
+
+  // 探测器：由引擎在命中时记录的精确功率来打点（不再靠事后线段求交，避免 s/p 丢失）
+  function drawDetectorHits() {
+    if (!lastResult || !lastResult.hits || !lastResult.hits.length) return;
+    ctx.fillStyle = T().green;
+    for (const h of lastResult.hits) {
+      const P = w2s(h.point);
+      ctx.beginPath(); ctx.arc(P.x, P.y, 3, 0, 2 * Math.PI); ctx.fill();
+    }
+  }
+
+  // 探测器读数：累计命中功率与 s/p 分量
+  function detStats(o) {
+    const hits = (lastResult && lastResult.hits) ? lastResult.hits.filter(h => h.obj === o) : [];
+    let ps = 0, pp = 0;
+    for (const h of hits) { ps += h.s; pp += h.p; }
+    return { n: hits.length, ps, pp };
+  }
+
+  let detReadoutEl = null;   // 面板读数容器（等价于 #detReadout，直接持引用更稳）
+
+  function fillDetectorReadout() {
+    const el = detReadoutEl;
+    if (!el) return;
+    const o = state.selected;
+    if (!o || o.type !== 'detector') { el.textContent = ''; return; }
+    const { n, ps, pp } = detStats(o);
+    const P = ps + pp;
+    el.innerHTML = `命中光线 <b>${n}</b> 条<br>总功率 P = <b>${P.toFixed(4)}</b>`
+      + `<br>F⊥（s 分量）= ${ps.toFixed(4)}`
+      + `<br>F∥（p 分量）= ${pp.toFixed(4)}`
+      + (P > 1e-9 ? `<br>偏振度 DoP = ${(Math.abs(ps - pp) / P).toFixed(3)}` : '');
+  }
+
+  let lastResult = null;
+
+  // 元件世界坐标包围盒（用于选中虚线框）
+  function objBounds(o) {
+    const pts = [];
+    if (o.p1) pts.push(o.p1);
+    if (o.p2) pts.push(o.p2);
+    if (o.p3) pts.push(o.p3);
+    if (o.verts) pts.push(...o.verts);
+    if (o.center) pts.push(o.center);
+    if (o.origin) pts.push(o.origin);
+    // 曲率元件：把弧/抛物面本身也纳入包围盒，拱高不会跑出选框
+    if (o.type === 'arcMirror' && o.p1 && o.p2) pts.push(...O.arcPoints(o, 24));
+    if (o.type === 'parabolicMirror' && o.p1 && o.p2) pts.push(...O.parabolaPoints(o, 24));
+    if (CURVE_TYPES.includes(o.type) && o.p1 && o.p2) pts.push(...O.buildCurvePts(o));
+    // 方程 / 参数曲线：按采样点算（这些元件的实际形状不由 p1/p2 决定）
+    if (FN_TYPES.includes(o.type) && o.p1 && o.p2) pts.push(...O.fnCurvePoints(o));
+    if (PARAM_TYPES.includes(o.type)) pts.push(...O.paramCurvePoints(o));
+    if (o.strokes) for (const st of o.strokes) pts.push(...st);
+    if (POINT_TYPES.includes(o.type)) pts.push({ x: o.x, y: o.y });
+    if (o.type === 'protractor' && o.p1 && o.p2) {
+      const R = O.vec.dist(o.p1, o.p2);
+      pts.push({ x: o.p1.x - R, y: o.p1.y - R }, { x: o.p1.x + R, y: o.p1.y + R });
+    }
+    if (!pts.length) return null;
+    let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+    for (const p of pts) { minx = Math.min(minx, p.x); miny = Math.min(miny, p.y); maxx = Math.max(maxx, p.x); maxy = Math.max(maxy, p.y); }
+    if (o.center && o.radius) {
+      if (ARC_TYPES.includes(o.type)) {
+        minx = Math.min(minx, o.center.x - o.radius); maxx = Math.max(maxx, o.center.x + o.radius);
+        miny = Math.min(miny, o.center.y - o.radius); maxy = Math.max(maxy, o.center.y + o.radius);
+      }
+    }
+    return { minx, miny, maxx, maxy };
+  }
+
+  function placementHint(type) {
+    const p = TYPES[type].placement;
+    return p === 'line' || p === 'axis' ? '点两点确定位置'
+      : p === 'curve' ? '先点两端点定口径，再移动鼠标拖出曲率，第三下确认'
+        : p === 'point' ? '点击画布放置'
+          : p === 'centerR' ? '点圆心，再拖出半径'
+            : p === 'box' ? '点击一处生成方块' : '点击放置';
+  }
+
+  function updateHint() {
+    const el = document.getElementById('hint');
+    if (!el) return;
+    if (is3dView()) {
+      const n = state.selection.length;
+      const piv = n
+        ? `已选中 <span class="sel">${n > 1 ? n + ' 个元件' : TYPES[state.selection[0].type].label}</span> · 旋转中心＝<b>选区中心</b>`
+        : '未选中元件：旋转中心＝画面中心';
+      el.innerHTML = `<b>3D 视图</b> · <b>右键拖</b>旋转 · <b>中键拖</b>（或空格/Alt+左键）平移 · <b>滚轮</b>缩放 · <b>左键</b>点选 / 空白处拖出框选 · ${piv}`;
+      return;
+    }
+    if (state.tool === 'select') {
+      if (state.selection.length > 1) {
+        el.innerHTML = `已选中 <span class="sel">${state.selection.length} 个元件</span> · 拖动任意一个可<b>整体移动</b> · <b>Ctrl+D</b> 复制 · <b>Del</b> 删除`;
+      } else if (state.selected) {
+        const t = state.selected.type;
+        const rotTip = (t === 'pointSource' || t === 'angleSource') ? ' · 拖<b>黄色方块</b>旋转' : '';
+        el.innerHTML = `已选中 <span class="sel">${TYPES[t].label}</span> · 拖动移动${rotTip} · 右侧可改坐标/参数 · 方向键微调 · <b>Ctrl+D</b> 复制 · <b>Del</b> 删除`;
+      } else {
+        const mode = state.settings.mode || 'rays';
+        const modeTip = {
+          rays: '',
+          extended: ' · <b>延长线</b>：橙色虚线是反向延长（交点＝虚像），灰点线是被挡住后本该去的方向',
+          images: ' · <b>全部像点</b>：黄＝实像，橙＝虚像，灰＝虚物',
+          observer: ' · <b>观察者</b>：拖动蓝圆移动瞳孔，拖右侧红方块改瞳孔半径',
+        }[mode] || '';
+        el.innerHTML = `选择模式：<b>点击</b>选中 · <b>Shift+点击</b> 加选 · 空白处<b>拖动框选</b> · <b>中键/右键</b>拖动平移 · 滚轮缩放 · <b>Ctrl+Z</b> 撤销${modeTip}`;
+      }
+    } else {
+      el.innerHTML = `放置 <b>${TYPES[state.tool].label}</b>：${placementHint(state.tool)} · <b>Esc</b> 取消`;
+    }
+  }
+
+  /* ===================== 视图模式渲染 =====================
+     rays     原始光线
+     extended 每段前后无限延长（橙＝反向延长→虚像方向；灰点＝被挡住后本该去的方向）
+     images   只画像点：黄＝实像、橙＝虚像、灰＝虚物
+     observer 只画进入瞳孔的光线 + 蓝虚线视线 + 像点 */
+  // 视图模式用色同样走主题。注意：这里必须是「不带 alpha 的颜色」，
+  // 透明度一律由 drawInfinite 的 alpha 参数给，否则两层 alpha 相乘会把线压到看不见。
+  function modeColor(key) {
+    const t = T();
+    return css(t[key] || t.ray);
+  }
+
+  // 从 p 沿 dir 无限延伸（按视口尺寸截断，避免超大坐标）
+  function drawInfinite(p, dir, color, dash, width, alpha) {
+    if (!isFinite(dir.x) || !isFinite(dir.y)) return;
+    const span = ((W + H) / Math.max(1e-6, state.cam.scale)) * 1.5 + 200;
+    const A = w2s(p);
+    const B = w2s({ x: p.x + dir.x * span, y: p.y + dir.y * span });
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    if (alpha !== undefined) ctx.globalAlpha = alpha;
+    ctx.setLineDash(dash || [5, 4]);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width || 1;
+    ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+    ctx.restore();
+  }
+
+  /* 光线的可绘制折线。引擎为了不产生超大坐标，把"射向无穷远"的那一段截在 FAR 处；
+     缩放拉小时这段就在画面中间凭空断掉（看起来像光线自己消失了）。
+     原版是按画布尺寸把这一束延长到"一定出画面"，这里照做：
+     终点取 max(引擎给的段长, 从起点到视口对角的距离)，任何缩放下都盖满可见区域。 */
+  function rayPts(ray) {
+    const pts = ray.points || [];
+    if (!ray.escaped || pts.length < 2) return pts;
+    const p0 = pts[pts.length - 2], p1 = pts[pts.length - 1];
+    const dx = p1.x - p0.x, dy = p1.y - p0.y;
+    const l = Math.hypot(dx, dy);
+    if (!(l > 1e-9)) return pts;
+    const A = w2s(p0);
+    const needPx = Math.abs(A.x - W / 2) + Math.abs(A.y - H / 2) + W + H;
+    const need = (needPx * 1.2 + 100) / Math.max(1e-6, state.cam.scale);
+    const len = Math.max(l, need);
+    return pts.slice(0, -1).concat([{ x: p0.x + dx / l * len, y: p0.y + dy / l * len }]);
+  }
+
+  /* ===================== 正确亮度：浮点光层 =====================
+     原版这块用 WebGL 浮点纹理做加法累加。这里用同一套思路在 CPU 上实现：
+       1) 把每条光线按线段光栅化进一个 Float32 的 RGB 缓冲（纯加法，允许 >1）
+       2) 按 colorMode 做色调映射 + gamma（toneMapColor 是纯函数，可单测）
+       3) 深色主题用加法混合叠回画布；浅色主题改用"吸墨"（同色相、亮度当不透明度）
+     好处：不依赖 WebGL；坏处：纯 CPU，所以只对实际写过的包围盒做色调映射。 */
+  const LIGHT_SUB = 4;      // 每条线拆成 4 条亚像素线做抗锯齿
+
+  let lightBuf = null, lightW = 0, lightH = 0;
+  let lightImage = null, lightCanvas = null, lightCtx = null;
+  const lightBox = { x0: 0, y0: 0, x1: -1, y1: -1 };
+  const lightTmp = new Float32Array(4);
+
+  function isCorrectBrightness() { return !!state.settings.correctBrightness; }
+
+  function effectiveColorMode() {
+    if (!isCorrectBrightness()) return 'default';
+    const m = state.settings.colorMode;
+    return ['linear', 'linearRGB', 'reinhard', 'colorizedIntensity'].indexOf(m) >= 0 ? m : 'linear';
+  }
+
+  function ensureLightBuf(w, h) {
+    if (!lightBuf || lightW !== w || lightH !== h) {
+      lightBuf = new Float32Array(w * h * 3);
+      lightW = w; lightH = h;
+      if (typeof document !== 'undefined' && document.createElement) {
+        lightCanvas = document.createElement('canvas');
+        lightCanvas.width = w; lightCanvas.height = h;
+        lightCtx = lightCanvas.getContext && lightCanvas.getContext('2d');
+        lightImage = lightCtx && lightCtx.createImageData ? lightCtx.createImageData(w, h) : null;
+      }
+    } else {
+      lightBuf.fill(0);
+    }
+    lightBox.x0 = w; lightBox.y0 = h; lightBox.x1 = -1; lightBox.y1 = -1;
+  }
+
+  // Liang–Barsky：把屏幕线段裁到 [0,w]×[0,h]
+  function clipSeg(x0, y0, x1, y1, w, h) {
+    let t0 = 0, t1 = 1;
+    const dx = x1 - x0, dy = y1 - y0;
+    const p = [-dx, dx, -dy, dy];
+    const q = [x0, w - x0, y0, h - y0];
+    for (let i = 0; i < 4; i++) {
+      if (p[i] === 0) { if (q[i] < 0) return null; continue; }
+      const r = q[i] / p[i];
+      if (p[i] < 0) { if (r > t1) return null; if (r > t0) t0 = r; }
+      else { if (r < t0) return null; if (r < t1) t1 = r; }
+    }
+    return { x0: x0 + t0 * dx, y0: y0 + t0 * dy, x1: x0 + t1 * dx, y1: y0 + t1 * dy };
+  }
+
+  function addLightPixel(ix, iy, r, g, b) {
+    if (ix < 0 || iy < 0 || ix >= lightW || iy >= lightH) return;
+    const o = (iy * lightW + ix) * 3;
+    lightBuf[o] += r; lightBuf[o + 1] += g; lightBuf[o + 2] += b;
+    if (ix < lightBox.x0) lightBox.x0 = ix;
+    if (ix > lightBox.x1) lightBox.x1 = ix;
+    if (iy < lightBox.y0) lightBox.y0 = iy;
+    if (iy > lightBox.y1) lightBox.y1 = iy;
+  }
+
+  function addLightLine(x0, y0, x1, y1, r, g, b) {
+    const seg = clipSeg(x0, y0, x1, y1, lightW, lightH);
+    if (!seg) return;
+    const dx = seg.x1 - seg.x0, dy = seg.y1 - seg.y0;
+    const len = Math.max(Math.abs(dx), Math.abs(dy));
+    if (!(len > 1e-6)) return;
+    const ux = dx / len, uy = dy / len;
+    const px = -uy, py = ux;              // 法线方向（亚像素偏移用）
+    const sub = 1 / LIGHT_SUB;
+    const rr = r * sub, gg = g * sub, bb = b * sub;
+    const steps = Math.ceil(len) + 1;
+    for (let k = 0; k < LIGHT_SUB; k++) {
+      const off = (k + 0.5) / LIGHT_SUB - 0.5;
+      let x = seg.x0 + px * off, y = seg.y0 + py * off;
+      for (let i = 0; i <= steps; i++) {
+        addLightPixel(Math.floor(x), Math.floor(y), rr, gg, bb);
+        x += ux; y += uy;
+      }
+    }
+  }
+
+  // 色调映射 + 合成。返回 true 表示真的画了东西
+  function toneMapLightLayer(mode, invert) {
+    if (lightBox.x1 < lightBox.x0 || !lightCtx || !lightImage) return false;
+    const x0 = Math.max(0, lightBox.x0), y0 = Math.max(0, lightBox.y0);
+    const x1 = Math.min(lightW - 1, lightBox.x1), y1 = Math.min(lightH - 1, lightBox.y1);
+    if (x1 < x0 || y1 < y0) return false;
+    const data = lightImage.data;
+    const c = lightTmp;                  // 复用一个四元组，避免每像素分配数组
+    for (let y = y0; y <= y1; y++) {
+      let o = (y * lightW + x0) * 3;
+      let p = (y * lightW + x0) * 4;
+      for (let x = x0; x <= x1; x++, o += 3, p += 4) {
+        const r = lightBuf[o], g = lightBuf[o + 1], b = lightBuf[o + 2];
+        if (r === 0 && g === 0 && b === 0) { data[p + 3] = 0; continue; }
+        O.toneMapInto(c, mode, r, g, b);
+        if (invert) {
+          /* 浅色底：白纸上没法"发光"（加光只会更白），所以改成"吸墨"语义：
+             保留色调、亮度越大越深、用亮度当不透明度。直接反相会把色相也反过来
+             （橙光会变成蓝色），所以这里显式归一化色相再压暗。 */
+          const m2 = Math.max(c[0], c[1], c[2]);
+          const k = m2 > 1e-6 ? 1 / m2 : 0;
+          const dark = 0.25 + 0.45 * Math.min(1, m2);
+          data[p] = (c[0] * k * dark * 255) | 0;
+          data[p + 1] = (c[1] * k * dark * 255) | 0;
+          data[p + 2] = (c[2] * k * dark * 255) | 0;
+          data[p + 3] = ((m2 > 1 ? 1 : m2) * 255) | 0;
+        } else {
+          data[p] = (c[0] * 255) | 0;
+          data[p + 1] = (c[1] * 255) | 0;
+          data[p + 2] = (c[2] * 255) | 0;
+          data[p + 3] = ((c[3] > 1 ? 1 : c[3]) * 255) | 0;
+        }
+      }
+    }
+    lightCtx.putImageData(lightImage, 0, 0, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+    ctx.save();
+    ctx.globalCompositeOperation = invert ? 'source-over' : 'lighter';
+    ctx.globalAlpha = 1;
+    ctx.drawImage(lightCanvas, 0, 0, W, H);
+    ctx.restore();
+    return true;
+  }
+
+  // 正确亮度模式下的光线绘制：先累加进浮点光层，再一次性色调映射
+  function drawRaysInLightLayer(mode) {
+    ensureLightBuf(Math.max(1, Math.round(W)), Math.max(1, Math.round(H)));
+    const cutoff = state.settings.cutoff;
+    const simulate = state.settings.simulateColors;
+    const baseGlobal = scaled(T().ray);
+    for (const ray of lastResult.rays) {
+      if (ray.brightness < cutoff) continue;
+      const rel = rayRelCorrect(ray);
+      if (!(rel > 0)) continue;
+      const base = simulate
+        ? (() => { const c = O.wavelengthToColor(ray.wavelength, 1, false); return scaledRGB([c[0], c[1], c[2]]); })()
+        : baseGlobal;
+      const col = O.rayLinearColor(base, rel);
+      if (!col) continue;
+      const pts = rayPts(ray);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = w2s(pts[i]), b = w2s(pts[i + 1]);
+        addLightLine(a.x, a.y, b.x, b.y, col[0], col[1], col[2]);
+      }
+    }
+    toneMapLightLayer(mode, state.settings.theme === 'light');
+  }
+
+  // 光层诊断：测试与调参用，看这一帧到底往缓冲里写了多大一片
+  function lightLayerInfo() {
+    return {
+      w: lightW, h: lightH,
+      box: { x0: lightBox.x0, y0: lightBox.y0, x1: lightBox.x1, y1: lightBox.y1 },
+      lit: lightBox.x1 >= lightBox.x0 && lightBox.y1 >= lightBox.y0,
+    };
+  }
+
+  function drawSolidRays() {
+    const mode = effectiveColorMode();
+    if (mode !== 'default') { drawRaysInLightLayer(mode); return; }
+    ctx.lineWidth = 1.3;
+    ctx.lineCap = 'round';
+    for (const ray of lastResult.rays) {
+      if (ray.brightness < state.settings.cutoff) continue;
+      const col = rayColor(ray);
+      if (col.endsWith(',0)')) continue;          // 亮度已衰减到看不见
+      ctx.strokeStyle = col;
+      ctx.beginPath();
+      const pts = rayPts(ray);
+      const p0 = w2s(pts[0]);
+      ctx.moveTo(p0.x, p0.y);
+      for (let i = 1; i < pts.length; i++) { const p = w2s(pts[i]); ctx.lineTo(p.x, p.y); }
+      ctx.stroke();
+    }
+  }
+
+  function drawRayExtensions() {
+    const cutoff = state.settings.cutoff;
+    /* 只对「发生交互之后」的段画反向延长：
+       第 0 段是光源直接射出的一段，它的反向延长会从光源朝四面八方铺满整个画布，
+       除了糊屏没有任何信息量（原版同样跳过 isNew 的段）。 */
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1;
+    for (const ray of lastResult.rays) {
+      if (ray.brightness < cutoff) continue;
+      const segs = O.raySegments(ray);
+      for (let i = 0; i < segs.length; i++) {
+        const sg = segs[i];
+        if (i > 0) {
+          // 反向延长：光线「看起来是从哪儿来的」，多条汇聚处即虚像
+          drawInfinite(sg.p1, { x: -sg.dir.x, y: -sg.dir.y }, modeColor('extendedRay'), [], 1, 0.18);
+        }
+        // 正向延长：被挡住之后本该去的方向（逃逸光线已经画到远处，不用再补）
+        if (sg.last && !ray.escaped) drawInfinite(sg.p2, sg.dir, modeColor('forwardExtendedRay'), [3, 6], 1, 0.10);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawImageDots(pts) {
+    if (!pts || !pts.length) return;
+    // 用 source-over 逐个叠加（不用 lighter）：叠加到饱和时颜色仍是本来就该有的
+    // 黄/橙/灰，而 lighter 相加会一路冲到白色，实像就分不出颜色了。
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    for (const p of pts) {
+      const c = w2s(p);
+      const rad = p.type === 'virtualObject' ? 3.2 : 5;
+      ctx.globalAlpha = Math.max(0.08, Math.min(0.9, (p.alpha || 0) * 3.5));
+      ctx.beginPath(); ctx.arc(c.x, c.y, rad, 0, 2 * Math.PI);
+      ctx.fillStyle = css(T()[p.type] || T().realImage);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // 相邻光线求交 → 像点。pixelTol 用屏幕 5px 换算到世界坐标
+  function imagePoints() {
+    return O.computeImagePoints(lastResult, {
+      pixelTol: 5 / Math.max(1e-6, state.cam.scale),
+      includeVirtualObject: true,
+    });
+  }
+
+  function drawObservedView() {
+    const ob = state.settings.observer;
+    if (!ob) return;
+    const res = O.computeObserved(lastResult, ob, { pixelTol: 5 / Math.max(1e-6, state.cam.scale) });
+    for (const s of res.seen) {
+      if (s.infinite) {
+        drawInfinite(s.from, s.dir, modeColor('observedRay'), [6, 5], 1, 0.18);
+      } else {
+        const A = w2s(s.from), B = w2s(s.to);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 0.18;
+        ctx.setLineDash([6, 5]);
+        ctx.strokeStyle = modeColor('observedRay');
+        ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+        ctx.restore();
+      }
+    }
+    drawImageDots(res.images);
+  }
+
+  function drawObserver() {
+    const ob = state.settings.observer;
+    if (!ob) return;
+    const c = w2s(ob); const r = Math.max(3, ob.r * state.cam.scale);
+    ctx.save();
+    ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, 2 * Math.PI);
+    ctx.fillStyle = css(T().observedRay, 0.18); ctx.fill();
+    ctx.strokeStyle = css(T().observedRay, 0.95); ctx.lineWidth = 1.6; ctx.stroke();
+    // 瞳孔中心
+    ctx.beginPath(); ctx.arc(c.x, c.y, 2, 0, 2 * Math.PI);
+    ctx.fillStyle = css(T().observedRay, 0.9); ctx.fill();
+    // 半径手柄（红色方块）
+    ctx.beginPath(); ctx.rect(c.x + r - 4.5, c.y - 4.5, 9, 9);
+    ctx.fillStyle = T().select; ctx.fill();
+    ctx.strokeStyle = T().handleInk; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.restore();
+  }
+
+  function fmtCutoff(v) {
+    if (!(v > 0)) return '0';
+    const e = Math.log10(v);
+    return Math.abs(e - Math.round(e)) < 0.05 ? '1e' + Math.round(e) : v.toExponential(1);
+  }
+
+  /* 当前模式生效的射线密度（原版 rayDensity getter 的等价物） */
+  function activeDensity() {
+    const m = state.settings.mode || 'rays';
+    return (m === 'rays' || m === 'extended')
+      ? (state.settings.rayModeDensity ?? 0.1)
+      : (state.settings.imageModeDensity ?? 1);
+  }
+  function setActiveDensity(v) {
+    v = Math.max(0.02, Math.min(1, v));
+    const m = state.settings.mode || 'rays';
+    if (m === 'rays' || m === 'extended') state.settings.rayModeDensity = v;
+    else state.settings.imageModeDensity = v;
+    state.settings.rayDensity = v;
+    return v;
+  }
+
+  function is3dView() { return (state.settings.view || '2d') === '3d'; }
+
+  /* 3D 的旋转中心 = 当前选区的中心（多个元件取各自锚点的平均）。
+     没有选区时交回 null，退回"绕目标点转"的默认转盘行为。
+     用锚点而不是包围盒中心：锚点是元件自己的定位点，拖动/改参数时稳定，
+     不会因为某个弧稍微鼓一点就把旋转中心拽偏。 */
+  function syncPivot3() {
+    const V = (typeof window !== 'undefined') ? window.View3D : null;
+    if (!V) return;
+    if (!is3dView() || !state.selection.length) { V.setPivot(null); return; }
+    let x = 0, y = 0, z = 0, n = 0;
+    for (const o of state.selection) {
+      let c = null, p = null;
+      try { c = O.center2d(o); } catch (err) { c = null; }
+      if (!c) continue;
+      try { p = O.P3(o, c); } catch (err) { p = null; }
+      if (!p) continue;
+      x += p.x; y += p.y; z += (p.z || 0); n++;
+    }
+    V.setPivot(n ? { x: x / n, y: y / n, z: z / n } : null);
+  }
+
+  let trace3Key = null, trace3Res = null;
+
+  /* 3D 视图：与 2D 共用同一份 state.objects 与同一个引擎，只换相机与渲染。
+     追踪走 O.trace3()，它内部只是把发射/求交/交互换成升维实现，主循环是同一个。 */
+  function render3d() {
+    const V = typeof window !== 'undefined' ? window.View3D : null;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = T().canvasBg; ctx.fillRect(0, 0, W, H);
+    if (!V) return;
+    O.resolveExpressions(state.objects, state.scope);
+    state.settings.rayDensity = activeDensity();
+    // 相机环绕不需要重算光线：场景与参数没变就复用上一次的 3D 追踪结果
+    const key = JSON.stringify([
+      state.objects, state.settings.rayDensity, state.settings.mode,
+      state.settings.cutoff, state.settings.simulateColors,
+      state.settings.defaultWavelength, state.settings.maxDepth,
+      state.settings.emit3d,
+    ]);
+    if (trace3Key !== key || !trace3Res) {
+      trace3Res = O.trace3({ objects: state.objects, settings: state.settings, scope: state.scope });
+      trace3Key = key;
+    }
+    const res = trace3Res;
+    lastResult = res;
+    V.enabled = true;
+    /* 旋转中心恒等于选中元件的中心：每帧重算，元件被改坐标/拖动/撤销后中心立刻跟上。
+       代价是每个选中元件一次 center2d + P3（纯算术），远小于追踪本身。 */
+    syncPivot3();
+    V.render({
+      ctx, W, H, objects: state.objects, theme: T(), result: res,
+      selected: state.selection, hover: state.hover, box: state.box3,
+    });
+
+    /* 拖拽会连续改相机角度，让下拉跟上：不重建 DOM，只改值。
+       角度一旦离开预设就显示「自由」，用户不会以为还停在「侧视」上。 */
+    const ps = document.getElementById('camPreset');
+    if (ps && V.PRESETS) {
+      let cur = 'free';
+      for (const k in V.PRESETS) {
+        const p = V.PRESETS[k];
+        if (Math.abs(V.cam.yaw - p[0]) < 1e-6 && Math.abs(V.cam.pitch - p[1]) < 1e-6) { cur = k; break; }
+      }
+      if (ps.value !== cur) ps.value = cur;
+    }
+  }
+
+  function syncViewTabs() {
+    const box = document.getElementById('viewTabs');
+    if (!box || !box.querySelectorAll) return;
+    const cur = is3dView() ? '3d' : '2d';
+    const btns = box.querySelectorAll('button');
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i];
+      if (b.dataset && b.dataset.view === cur) b.classList.add('on');
+      else b.classList.remove('on');
+    }
+  }
+
+  function bindViewTabs() {
+    const box = document.getElementById('viewTabs');
+    if (!box || !box.querySelectorAll) return;
+    const btns = box.querySelectorAll('button');
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i];
+      if (b.addEventListener) b.addEventListener('click', () => setView((b.dataset && b.dataset.view) || '2d'));
+    }
+  }
+
+  function setView(v) {
+    state.settings.view = (v === '3d') ? '3d' : '2d';
+    if (typeof window !== 'undefined' && window.View3D) {
+      window.View3D.enabled = is3dView();
+      // 进入 3D 时自动取景，场景在纵深上分布开也不会跑出画框
+      if (is3dView()) window.View3D.fit(state.objects);
+    }
+    state.hover = null;
+    state.box3 = null;
+    syncPivot3();
+    syncViewTabs();
+    sync3dControls();
+    // 属性面板里「3D 纵深 / 姿态」只在 3D 下展开，切换时得重画
+    renderProps();
+    updateHint();
+    render();
+  }
+
+  /* 3D 视角预设。侧视 = 相机正对 2D 平面，画面上元件的位置与 2D 画布逐点重合。 */
+  function setCamPreset(name) {
+    const V = (typeof window !== 'undefined') ? window.View3D : null;
+    if (!V || name === 'free') return;
+    V.setPreset(name);
+    V.fit(state.objects);
+    syncPivot3();
+    render();
+  }
+
+  /* 3D 视图下明确不起作用的控件：置灰 + 说明。
+     与其让用户以为"选了没反应"，不如直接告诉他去哪儿看。 */
+  function sync3dControls() {
+    const on = is3dView();
+    const row = document.getElementById('view3dRow');
+    if (row) row.style.display = on ? '' : 'none';
+    // 「3D 光源」只在 3D 里有意义（2D 永远是一把光扇）
+    const er = document.getElementById('emit3dRow');
+    if (er) er.style.display = on ? '' : 'none';
+    const dis = (id, why) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.disabled = on;
+      el.title = on ? why : '';
+    };
+    dis('viewMode', '3D 视图只画光线折线；延长线 / 像点 / 观察者请在 2D 里看');
+    dis('correctBrightness', '3D 视图用折线绘制，不走浮点光层；需要正确亮度请切回 2D');
+    dis('colorMode', '同上，颜色叠加只在 2D 生效');
+    dis('obsX', '观察者视图在 2D 里使用');
+    dis('obsY', '观察者视图在 2D 里使用');
+    dis('obsR', '观察者视图在 2D 里使用');
+  }
+
+  function render() {
+    if (is3dView()) { render3d(); return; }
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = T().canvasBg; ctx.fillRect(0, 0, W, H);
+    drawGrid();
+
+    // 先解一遍公式属性，保证几何/绘制/命中看到的是同一份数值
+    O.resolveExpressions(state.objects, state.scope);
+    state.settings.rayDensity = activeDensity();
+    lastResult = O.trace({ objects: state.objects, settings: state.settings, scope: state.scope });
+
+    const viewMode = state.settings.mode || 'rays';
+    /* 玻璃填充画在光线**之下**（原版把玻璃放在 below-light 层，光线叠在它上面），
+       否则半平面玻璃那一大片染色会把穿过的光线压暗。其余元件仍画在光线之上。 */
+    const GLASS_BG = ['planeInterface', 'circleGlass', 'glassBlock', 'sphericalLens', 'customGlass', 'paramGlass'];
+    const paintObj = (obj) => {
+      const isSel = isSelected(obj);
+      const isHov = obj === state.hover;
+      // 玻璃填充可能是半平面那种超大形状，加辉光会把整块阴影重算一遍，直接跳过
+      const big = GLASS_BG.indexOf(obj.type) >= 0;
+      if (!big && isSel) { ctx.shadowColor = T().selectDim; ctx.shadowBlur = 10; }
+      else if (!big && isHov) { ctx.shadowColor = T().hoverFill; ctx.shadowBlur = 8; }
+      drawElement(obj, isSel, isHov);
+      ctx.shadowBlur = 0;
+    };
+    for (const obj of state.objects) if (GLASS_BG.indexOf(obj.type) >= 0) paintObj(obj);
+
+    if (viewMode === 'rays') {
+      drawSolidRays();
+    } else if (viewMode === 'extended') {
+      drawRayExtensions();
+      drawSolidRays();
+    } else if (viewMode === 'images') {
+      drawImageDots(imagePoints());
+    } else if (viewMode === 'observer') {
+      drawObservedView();
+    }
+
+    for (const obj of state.objects) if (GLASS_BG.indexOf(obj.type) < 0) paintObj(obj);
+    if (state.pending) { ctx.shadowColor = T().selectDim; ctx.shadowBlur = 12; drawElement(state.pending.obj, true, false); ctx.shadowBlur = 0; }
+    if ((state.settings.mode || 'rays') === 'observer') drawObserver();
+    for (const obj of state.objects) drawBadges(obj);
+    drawDetectorHits();
+    fillDetectorReadout();
+
+    // 选中：包围框 + 手柄（多选时只画整体框，不显示单体手柄）
+    if (state.selection.length) {
+      let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+      for (const o of state.selection) {
+        const b = objBounds(o);
+        if (!b) continue;
+        minx = Math.min(minx, b.minx); miny = Math.min(miny, b.miny);
+        maxx = Math.max(maxx, b.maxx); maxy = Math.max(maxy, b.maxy);
+      }
+      if (isFinite(minx)) {
+        const pad = 6 / state.cam.scale;
+        const a = w2s({ x: minx - pad, y: miny - pad });
+        const c = w2s({ x: maxx + pad, y: maxy + pad });
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = T().selectDim;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(a.x, a.y, Math.max(1, c.x - a.x), Math.max(1, c.y - a.y));
+        ctx.restore();
+      }
+      if (state.selection.length === 1) {
+        for (const h of getHandles(state.selection[0])) {
+          const hs = w2s(h.p);
+          if (h.k === 'bulge') {
+            // 空心圆 = 曲率控制点，可直接拖动改变曲率
+            ctx.beginPath();
+            ctx.arc(hs.x, hs.y, 7.5, 0, 2 * Math.PI);
+            ctx.fillStyle = T().handleFill; ctx.fill();
+            ctx.lineWidth = 2.5; ctx.strokeStyle = T().select; ctx.stroke();
+            ctx.beginPath(); ctx.arc(hs.x, hs.y, 2, 0, 2 * Math.PI);
+            ctx.fillStyle = T().select; ctx.fill();
+            continue;
+          }
+          ctx.beginPath();
+          if (h.k === 'rotate') {
+            ctx.rect(hs.x - 5, hs.y - 5, 10, 10);
+            ctx.fillStyle = T().handle;
+          } else {
+            ctx.arc(hs.x, hs.y, 5.5, 0, 2 * Math.PI);
+            ctx.fillStyle = T().select;
+          }
+          ctx.fill();
+          ctx.lineWidth = 2; ctx.strokeStyle = T().handleInk; ctx.stroke();
+        }
+      }
+    }
+
+    // 框选矩形
+    if (state.box) {
+      const A = w2s(state.box.a), B = w2s(state.box.b);
+      const x = Math.min(A.x, B.x), y = Math.min(A.y, B.y);
+      const w = Math.abs(B.x - A.x), h = Math.abs(B.y - A.y);
+      ctx.save();
+      ctx.fillStyle = T().boxFill;
+      ctx.fillRect(x, y, w, h);
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = T().boxLine;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+      ctx.restore();
+    }
+
+    const st = document.getElementById('stat');
+    if (st) st.textContent = `光线数: ${lastResult.rayCount}  元件: ${state.objects.length}  缩放: ${state.cam.scale.toFixed(2)}×`;
+    updateHint();
+  }
+
+  /* ---------- 数值输入：支持公式表达式 ---------- */
+  const NUM_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+  function exprSrc(o, key) {
+    const e = o && o._expr && o._expr[key];
+    if (!e) return null;
+    return (typeof e === 'object') ? e.src : e;
+  }
+
+  // 把 "refIndex：表达式意外结束" 变成 "公式有误：表达式意外结束"
+  function errText(o, key) {
+    const msg = o.error || '公式有误';
+    const pre = key + '：';
+    return '公式有误：' + (msg.indexOf(pre) === 0 ? msg.slice(pre.length) : msg);
+  }
+
+  function fmtNum(v) {
+    return (typeof v === 'number' && isFinite(v)) ? (Math.round(v * 100) / 100) : '';
+  }
+
+  // 把界面输入写回属性。mul = 界面单位 → 内部单位（度转弧度用 Math.PI/180）
+  // 纯数字直接写；含运算/函数则记成公式，追踪前由引擎统一求解。失败把原因写进 o.error。
+  function applyNumInput(o, key, raw, mul, clamp, setter) {
+    const src = String(raw == null ? '' : raw).trim();
+    if (src === '') return false;
+    let v;
+    if (NUM_RE.test(src)) {
+      v = parseFloat(src);
+      if (o._expr) delete o._expr[key];
+    } else {
+      try { v = O.compileExpr(src)(state.scope || {}); }
+      catch (e) { o.error = key + '：' + e.message; return false; }
+      o._expr = o._expr || {};
+      o._expr[key] = (mul && mul !== 1) ? { src: src, mul: mul } : src;
+    }
+    if (mul && mul !== 1) v = v * mul;
+    if (clamp) v = clamp(v);
+    if (typeof v !== 'number' || !isFinite(v)) { o.error = key + '：结果不是有限数值'; return false; }
+    if (setter) setter(v); else O.pathSet(o, key, v);
+    o.error = null;
+    return true;
+  }
+
+  // JSON 快照 → 元件对象：create() 重建方法，再补回元信息（名称/锁定/公式）
+  function rehydrate(d) {
+    const def = TYPES[d.type];
+    if (!def) return null;
+    const o = def.create(d);
+    if (!o) return null;
+    if (d.name) o.name = d.name;
+    if (d.locked) o.locked = true;
+    if (d._expr) o._expr = JSON.parse(JSON.stringify(d._expr));
+    return o;
+  }
+
+  /* ---------- 参数曲线分段编辑器 ---------- */
+  // pieces = [{ eqnX, eqnY, tMin, tMax, tStep }]，坐标相对 origin
+  function renderParamPieces(panel, o) {
+    o.pieces = Array.isArray(o.pieces) && o.pieces.length ? o.pieces : [{ eqnX: '50*cos(t)', eqnY: '50*sin(t)', tMin: 0, tMax: 2 * Math.PI, tStep: 0.02 }];
+    const g = document.createElement('div'); g.className = 'pgroup'; g.textContent = '参数方程  x(t), y(t)'; panel.appendChild(g);
+
+    o.pieces.forEach((pc, idx) => {
+      const box = document.createElement('div'); box.className = 'piece';
+      const head = document.createElement('div'); head.className = 'ph';
+      const ttl = document.createElement('span'); ttl.textContent = '分段 ' + (idx + 1);
+      head.appendChild(ttl);
+      const del = document.createElement('button'); del.textContent = '删除';
+      del.onclick = () => {
+        if (o.pieces.length <= 1) return;
+        o.pieces.splice(idx, 1); pushHistory('piece:del'); renderProps(); render();
+      };
+      if (o.pieces.length > 1) head.appendChild(del);
+      box.appendChild(head);
+
+      const mk = (label, key, type, step) => {
+        const r = document.createElement('div'); r.className = (type === 'code') ? 'prow pcol' : 'prow';
+        const l = document.createElement('label'); l.textContent = label; r.appendChild(l);
+        const inp = document.createElement('input'); inp.type = 'text';
+        if (type === 'code') inp.className = 'numin codein';
+        else { inp.className = 'numin'; inp.step = step; }
+        inp.value = pc[key] ?? '';
+        if (o.locked) inp.disabled = true;
+        inp.oninput = () => {
+          if (type === 'code') pc[key] = inp.value;
+          else { const v = parseFloat(inp.value); if (isFinite(v)) pc[key] = v; }
+          pushHistory('piece:' + key); render();
+        };
+        r.appendChild(inp); box.appendChild(r);
+      };
+      mk('x(t) =', 'eqnX', 'code');
+      mk('y(t) =', 'eqnY', 'code');
+      mk('t 起', 'tMin', 'num');
+      mk('t 止', 'tMax', 'num');
+      mk('t 步长', 'tStep', 'num');
+      panel.appendChild(box);
+    });
+
+    const add = document.createElement('button'); add.className = 'mini'; add.textContent = '+ 添加分段';
+    add.onclick = () => {
+      o.pieces.push({ eqnX: '60*t', eqnY: '0', tMin: -1, tMax: 1, tStep: 0.05 });
+      pushHistory('piece:add'); renderProps(); render();
+    };
+    if (o.locked) add.disabled = true;
+    panel.appendChild(add);
+    if (o._curveError) {
+      const eb = document.createElement('div'); eb.className = 'errbox';
+      eb.textContent = '公式有误 → ' + o._curveError;
+      panel.appendChild(eb);
+    }
+  }
+
+  /* ============================ 属性面板 ============================ */
+  function renderProps() {
+    const panel = document.getElementById('props');
+    if (!panel) return;
+    panel.innerHTML = '';
+    detReadoutEl = null;
+    if (state.selection.length > 1) { renderMultiProps(panel); return; }
+    const o = state.selected;
+    if (!o) {
+      panel.innerHTML = '<p class="hint">未选中元件。<br>· 鼠标移到画布元件上会高亮，点击即可选中；<br>· 在空白处按住左键拖动可<b>框选</b>多个元件；<br>· <code>Ctrl+D</code> 复制，<code>Ctrl+Z</code> 撤销。</p>';
+      return;
+    }
+    const def = TYPES[o.type];
+
+    const title = document.createElement('div'); title.className = 'ptitle';
+    title.textContent = def.label;
+    const tag = document.createElement('span'); tag.className = 'tag';
+    const catName = (CATS.find(c => c[0] === def.cat) || [, def.cat])[1];
+    tag.textContent = catName; title.appendChild(tag);
+    panel.appendChild(title);
+
+    // ---- 对象：名称 / 锁定 ----
+    const gObj = document.createElement('div'); gObj.className = 'pgroup'; gObj.textContent = '对象'; panel.appendChild(gObj);
+    {
+      const r1 = document.createElement('div'); r1.className = 'prow';
+      const l1 = document.createElement('label'); l1.textContent = '名称'; r1.appendChild(l1);
+      const ni = document.createElement('input'); ni.type = 'text'; ni.className = 'numin';
+      ni.value = o.name || def.label;
+      ni.oninput = () => { o.name = ni.value; pushHistory('name'); };
+      r1.appendChild(ni); panel.appendChild(r1);
+
+      const r2 = document.createElement('div'); r2.className = 'prow';
+      const l2 = document.createElement('label'); l2.textContent = '锁定'; r2.appendChild(l2);
+      const lk = document.createElement('input'); lk.type = 'checkbox'; lk.checked = !!o.locked;
+      lk.title = '锁定后不能拖动、不能改参数（仍可选中与删除）';
+      lk.onchange = () => { o.locked = lk.checked; pushHistory('lock:' + o.locked); renderProps(); render(); };
+      r2.appendChild(lk); panel.appendChild(r2);
+    }
+    if (o.error) {
+      const err = document.createElement('div'); err.className = 'errbox';
+      err.textContent = '公式有误 → ' + o.error;
+      panel.appendChild(err);
+    }
+
+    // 只读展示型数值（派生量，如多边形中心）：直接改数值，不走公式
+    const addNum = (label, get, set, step) => {
+      const row = document.createElement('div'); row.className = 'prow';
+      const lab = document.createElement('label'); lab.textContent = label; row.appendChild(lab);
+      const inp = document.createElement('input'); inp.type = 'number'; inp.step = step || 1;
+      const cur = get();
+      inp.value = fmtNum(cur);
+      inp.oninput = () => {
+        const v = parseFloat(inp.value); if (!isFinite(v)) return;
+        set(v); pushHistory('geo:' + label); render();
+      };
+      row.appendChild(inp); panel.appendChild(row);
+    };
+
+    // 可写公式的数值输入：纯数字＝常量，含运算符＝公式（存放在 o._expr[key]）
+    const addNumExpr = (label, key, get, opts) => {
+      const mul = (opts && opts.mul) || 1;
+      const row = document.createElement('div'); row.className = 'prow';
+      const lab = document.createElement('label'); lab.textContent = label; row.appendChild(lab);
+      const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'numin';
+      const es = exprSrc(o, key);
+      inp.value = (es !== null) ? es : fmtNum(get() / mul);
+      if (es !== null) inp.classList.add('is-expr');
+      if (o.locked) inp.disabled = true;
+      inp.title = '可直接填数字，也可写公式，如 50*2、sqrt(2)、R*cos(deg(30))';
+      const eb = document.createElement('div');
+      eb.className = 'errbox'; eb.style.display = 'none';
+      inp.oninput = () => {
+        const ok = applyNumInput(o, key, inp.value, mul, opts && opts.clamp, opts && opts.set);
+        inp.classList.toggle('bad', !ok);
+        inp.classList.toggle('is-expr', exprSrc(o, key) !== null);
+        eb.style.display = ok ? 'none' : 'block';
+        eb.textContent = ok ? '' : errText(o, key);
+        if (ok) { pushHistory('num:' + key); render(); updateHint(); }
+      };
+      row.appendChild(inp); panel.appendChild(row); panel.appendChild(eb);
+    };
+
+    // ---- 位置 / 几何 ----
+    const geo = [];
+    const gAdd = (label, key, get, opts) => geo.push({ label, key, get, opts });
+    const gDer = (label, get, set) => geo.push({ label, get, set });
+    if (o.p1 && o.p2) {
+      gAdd('p1.x', 'p1.x', () => o.p1.x);
+      gAdd('p1.y', 'p1.y', () => o.p1.y);
+      gAdd('p2.x', 'p2.x', () => o.p2.x);
+      gAdd('p2.y', 'p2.y', () => o.p2.y);
+      if (o.p3) {
+        const lbl = (o.type === 'arcMirror') ? '弧顶' : '顶点';
+        gAdd(lbl + ' x', 'p3.x', () => o.p3.x);
+        gAdd(lbl + ' y', 'p3.y', () => o.p3.y);
+      }
+    } else if (POINT_TYPES.includes(o.type)) {
+      gAdd('x', 'x', () => o.x);
+      gAdd('y', 'y', () => o.y);
+    }
+    if (ARC_TYPES.includes(o.type) && o.center) {
+      gAdd('圆心 x', 'center.x', () => o.center.x);
+      gAdd('圆心 y', 'center.y', () => o.center.y);
+      gAdd('半径 R', 'radius', () => o.radius, { clamp: v => Math.max(1, v) });
+    }
+    if (o.type === 'glassBlock' && o.verts && o.verts.length) {
+      const cx = () => o.verts.reduce((s, v) => s + v.x, 0) / o.verts.length;
+      const cy = () => o.verts.reduce((s, v) => s + v.y, 0) / o.verts.length;
+      gDer('中心 x', cx, v => { const d = v - cx(); o.verts.forEach(p => p.x += d); });
+      gDer('中心 y', cy, v => { const d = v - cy(); o.verts.forEach(p => p.y += d); });
+    }
+    // 正交百叶 / 单层百叶的「平板尺寸」= p1→p2 的长度：直接给数值，改动时以板中心为基准向两侧伸缩
+    if ((o.type === 'louver' || o.type === 'louver1') && o.p1 && o.p2) {
+      gDer('平板尺寸', () => O.vec.dist(o.p1, o.p2), v => {
+        const L0 = O.vec.dist(o.p1, o.p2) || 1e-6;
+        const u = O.vec.mul(O.vec.sub(o.p2, o.p1), 1 / L0);
+        const c = O.vec.mid(o.p1, o.p2);
+        const h = Math.max(1, Math.abs(v)) / 2;
+        o.p1 = O.vec.sub(c, O.vec.mul(u, h));
+        o.p2 = O.vec.add(c, O.vec.mul(u, h));
+      });
+    }
+    if (geo.length) {
+      const g = document.createElement('div'); g.className = 'pgroup'; g.textContent = '位置 / 几何'; panel.appendChild(g);
+      for (const it of geo) {
+        if (it.key) addNumExpr(it.label, it.key, it.get, it.opts);
+        else addNum(it.label, it.get, it.set);
+      }
+    }
+
+    /* ---- 3D 纵深 / 姿态 ----
+       两种视图下都显示：这几个量改的是**元件在空间里的位置与朝向**，
+       而属性面板是唯一能精确改它们的地方；2D 里藏起来会让用户根本找不到。
+       （2D 里改了看不到效果，末尾那行提示会说明去哪儿看。）
+       倾角单位是度、绕元件自身锚点旋转，元件平面内的形状不变；
+       spin 只转口径朝向、不改变元件所在的平面（对回转体无视觉变化）。 */
+    {
+      const g = document.createElement('div'); g.className = 'pgroup'; g.textContent = '3D 纵深 / 姿态'; panel.appendChild(g);
+      const addPose = (label, key, tip) => {
+        const row = document.createElement('div'); row.className = 'prow';
+        const lab = document.createElement('label'); lab.textContent = label; row.appendChild(lab);
+        const es = exprSrc(o, key);
+        const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'numin';
+        inp.value = (es !== null) ? es : fmtNum(o[key] || 0);
+        if (es !== null) inp.classList.add('is-expr');
+        if (o.locked) inp.disabled = true;
+        inp.title = tip;
+        const eb = document.createElement('div'); eb.className = 'errbox'; eb.style.display = 'none';
+        inp.oninput = () => {
+          const ok = applyNumInput(o, key, inp.value, 1);
+          inp.classList.toggle('bad', !ok);
+          inp.classList.toggle('is-expr', exprSrc(o, key) !== null);
+          eb.style.display = ok ? 'none' : 'block';
+          eb.textContent = ok ? '' : errText(o, key);
+          if (ok) { pushHistory('pose:' + key); render(); }
+        };
+        row.appendChild(inp); panel.appendChild(row); panel.appendChild(eb);
+      };
+      addPose('纵深 z', 'z', '沿 2D 平面法向离开的距离，正负均可；0 表示就贴在 2D 平面上');
+      addPose('倾角 X°', 'tiltX', '绕元件的水平轴旋转（抬头 / 低头），绕自身锚点，单位度');
+      addPose('倾角 Y°', 'tiltY', '绕元件的竖轴旋转（左右转），绕自身锚点，单位度');
+      addPose('自转 °', 'spin', '绕元件自身法向自转，只改口径朝向、元件所在平面不变；回转体看不出变化');
+      const tip = document.createElement('div'); tip.className = 'phint';
+      const rev = o.type === 'sphericalLens' || (typeof Optics !== 'undefined' && Optics.REV_TYPES && Optics.REV_TYPES[o.type]);
+      tip.textContent = (rev
+        ? '这是回转体：绕自身对称轴转出来的曲面，自转与形状无关。'
+        : '平面类元件沿面外法向扫掠成面，倾角与自转都会改变它在 3D 里的朝向。')
+        + (is3dView() ? '' : ' 这些参数在 2D 画布上看不到效果，切到 3D 才能看见。');
+      panel.appendChild(tip);
+    }
+
+    // ---- 光学参数 ----
+    const fields = SCHEMA[o.type] || [];
+    const visible = fields.filter(f =>
+      !(f.csvOnly && !o.customBrightness) &&
+      f.t !== 'readonly');
+    if (visible.length) {
+      const g = document.createElement('div'); g.className = 'pgroup'; g.textContent = '光学参数'; panel.appendChild(g);
+      for (const f of visible) {
+        const row = document.createElement('div'); row.className = 'prow';
+        const lab = document.createElement('label'); lab.textContent = f.label; row.appendChild(lab);
+        let errEl = null;
+        if (f.t === 'bool') {
+          const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!o[f.k];
+          if (o.locked) cb.disabled = true;
+          cb.onchange = () => { o[f.k] = cb.checked; pushHistory('opt:' + f.k); renderProps(); render(); };
+          row.appendChild(cb);
+        } else if (f.t === 'csv') {
+          const inp = document.createElement('input'); inp.type = 'text'; inp.value = (o[f.k] || []).join(',');
+          if (o.locked) inp.disabled = true;
+          inp.onchange = () => { o[f.k] = inp.value.split(',').map(Number); pushHistory('opt:' + f.k); render(); };
+          row.appendChild(inp);
+        } else if (f.t === 'text') {
+          const inp = document.createElement('input'); inp.type = 'text'; inp.value = o[f.k] || '';
+          if (o.locked) inp.disabled = true;
+          inp.oninput = () => { o[f.k] = inp.value; pushHistory('opt:' + f.k); render(); };
+          row.appendChild(inp);
+        } else if (f.t === 'code') {
+          // 方程：独占一行，等宽字体
+          row.className = 'prow pcol';
+          const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'numin codein';
+          inp.value = o[f.k] ?? '';
+          if (o.locked) inp.disabled = true;
+          inp.title = f.tip || '可写 x 的表达式，如 0.5*sqrt(1-x^2)';
+          inp.oninput = () => {
+            o[f.k] = inp.value;
+            pushHistory('opt:' + f.k);
+            render();
+            // 立刻回读采样错误，让用户知道公式能不能用
+            if (f.validate) f.validate(o);
+          };
+          row.appendChild(inp);
+          if (f.validate) f.validate(o);
+        } else if (f.t === 'select') {
+          const sel = document.createElement('select');
+          for (const opt of (f.options || [])) {
+            const op = document.createElement('option');
+            op.value = opt.v; op.textContent = opt.label;
+            if ((o[f.k] ?? opt.v) === opt.v) op.selected = true;
+            sel.appendChild(op);
+          }
+          sel.value = o[f.k] ?? (f.options && f.options[0] && f.options[0].v);
+          if (o.locked) sel.disabled = true;
+          sel.onchange = () => { o[f.k] = sel.value; pushHistory('opt:' + f.k); render(); };
+          row.appendChild(sel);
+        } else {
+          const mul = f.rad ? Math.PI / 180 : 1;
+          const es = exprSrc(o, f.k);
+          const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'numin';
+          inp.value = (es !== null) ? es : fmtNum((typeof o[f.k] === 'number' ? o[f.k] : 0) / mul);
+          if (es !== null) inp.classList.add('is-expr');
+          if (o.locked) inp.disabled = true;
+          inp.title = '可直接填数字，也可写公式，如 50*2、sqrt(2)、2*pi';
+          errEl = document.createElement('div');
+          errEl.className = 'errbox'; errEl.style.display = 'none';
+          inp.oninput = () => {
+            const ok = applyNumInput(o, f.k, inp.value, mul, null);
+            inp.classList.toggle('bad', !ok);
+            inp.classList.toggle('is-expr', exprSrc(o, f.k) !== null);
+            errEl.style.display = ok ? 'none' : 'block';
+            errEl.textContent = ok ? '' : errText(o, f.k);
+            if (ok) { pushHistory('opt:' + f.k); render(); }
+          };
+          row.appendChild(inp);
+        }
+        panel.appendChild(row);
+        if (errEl) panel.appendChild(errEl);
+      }
+    }
+
+    // ---- 参数曲线分段（paramMirror / paramGlass）----
+    if (o.type === 'paramMirror' || o.type === 'paramGlass') {
+      renderParamPieces(panel, o);
+    }
+
+    /* 正交百叶：说清两件事 —— 判定用的是「深宽比」，以及 2D 只看得见一层。
+       具体角度不写成固定文本：编辑器里的数值改了面板不会重建，写死的数字会过期；
+       画布上悬停/选中时标的 ±x° 是每次重绘实时算的，以那个为准。 */
+    if (o.type === 'louver') {
+      const tip = document.createElement('div');
+      tip.className = 'phint';
+      tip.textContent = '按微通道光波导算（像航 MOW-PLATE 那一类材料）：反光条就是垂直于板面的镜面管壁，'
+        + '光在通道里反射若干次后从背面出去——沿板法线的分量不变，横向每撞一次翻一次符号，'
+        + '所以出射方向是入射方向的镜像，板后因此能生成对称的实像。'
+        + '0 次反射直穿的窗口半角 = atan(间距/厚度)（板端标注）；越斜撞得越多，'
+        + '每撞一次亮度乘一次镜面反射率 0.96，掠射光撞几十次自然就暗掉了。'
+        + '2D 是侧视，只看得到一层通道；两层正交的方通道要切到 3D 才看得见。';
+      panel.appendChild(tip);
+    }
+
+    /* 单层百叶：两个角度各自控制什么、哪个在 2D 里看不见，必须在这里讲清，
+       否则用户调了 azimuth 发现画面没动静会以为是 bug。 */
+    if (o.type === 'louver1') {
+      const tip = document.createElement('div');
+      tip.className = 'phint';
+      tip.textContent = '正交百叶的其中一层，叶片姿态可调。'
+        + '「叶片倾角」是侧视方向上能看到的那一倾：叶片从垂直板面倒开，'
+        + '透光窗（和板后镜像实像的位置）整体偏到一侧，倾多少度窗就偏多少度。'
+        + '「叶片方位」是绕板面法线转，也就是把叶片从沿板长一排倒向沿纵深一排——'
+        + '侧视里完全看不出变化（0° 时等价于正交百叶的单层），'
+        + '转得越多投影间距越大、越不挡光，90° 时侧视里等于透明，要切到 3D 才见得着。'
+        + '光在叶片之间真实地弹跳：每撞一次翻一次横向分量、亮度乘 0.96，'
+        + '从入射面拐出去的算被挡回。方位不为 0 时部分反射会把光带出 2D 平面，'
+        + '此时侧视只是板长方向上的投影，精确的截面要看 3D。';
+      panel.appendChild(tip);
+    }
+
+    // 探测器读数（每次 render 后自动刷新）
+    if (o.type === 'detector') {
+      const g = document.createElement('div'); g.className = 'pgroup'; g.textContent = '读数'; panel.appendChild(g);
+      const ro = document.createElement('div');
+      ro.className = 'hint'; ro.id = 'detReadout'; ro.style.lineHeight = '1.75';
+      panel.appendChild(ro);
+      detReadoutEl = ro;
+    }
+
+    // 曲率元件的推导量提示（半径 / 焦距不是独立参数，改拱高即变）
+    if (o.type === 'arcMirror' && o.p1 && o.p2) {
+      const fr = O.arcFrame(o);
+      const note = document.createElement('div');
+      note.className = 'hint';
+      note.style.marginTop = '6px';
+      note.textContent = `圆弧半径 R = ${fr.R.toFixed(1)} px，拱高 ${fr.h.toFixed(1)} px（均由三点推导）`;
+      panel.appendChild(note);
+    } else if (o.type === 'parabolicMirror' && o.p1 && o.p2) {
+      const fr = O.parabolaFrame(o);
+      const F = O.vec.add(fr.V, O.vec.mul(fr.axis, fr.f));
+      const note = document.createElement('div');
+      note.className = 'hint';
+      note.style.marginTop = '6px';
+      note.textContent = `焦距 f = ${fr.f.toFixed(1)} px，拱高 ${fr.h.toFixed(1)} px（焦点 ${F.x.toFixed(0)}, ${F.y.toFixed(0)}）`;
+      panel.appendChild(note);
+    }
+
+    const del = document.createElement('button'); del.className = 'del'; del.textContent = '删除元件 (Del)';
+    del.onclick = () => deleteSelection();
+    panel.appendChild(del);
+    fillDetectorReadout();
+  }
+
+  // 多选面板：显示数量，提供复制 / 删除
+  function renderMultiProps(panel) {
+    const n = state.selection.length;
+    const title = document.createElement('div'); title.className = 'ptitle';
+    title.textContent = `已选中 ${n} 个元件`;
+    panel.appendChild(title);
+
+    const counts = {};
+    for (const o of state.selection) {
+      const lb = (TYPES[o.type] || {}).label || o.type;
+      counts[lb] = (counts[lb] || 0) + 1;
+    }
+    const list = document.createElement('div'); list.className = 'hint';
+    list.innerHTML = Object.keys(counts).map(k => `· ${k} ×${counts[k]}`).join('<br>');
+    panel.appendChild(list);
+
+    const info = document.createElement('p'); info.className = 'hint';
+    info.innerHTML = '拖动其中任意元件可<b>整体移动</b>；<code>Ctrl+C/V</code> 复制粘贴，<code>Ctrl+D</code> 原位复制。';
+    panel.appendChild(info);
+
+    const mk = (text, cls, fn) => {
+      const b = document.createElement('button'); b.className = 'btn ' + (cls || '');
+      b.textContent = text; b.onclick = fn; panel.appendChild(b); return b;
+    };
+    mk('复制选中 (Ctrl+D)', '', () => duplicateSelection());
+    mk('删除选中 (Del)', 'danger', () => deleteSelection());
+  }
+
+  function deleteSelection() {
+    if (!state.selection.length) return;
+    state.objects = state.objects.filter(o => !isSelected(o));
+    pushHistory();
+    state.hover = null;
+    setSelection([]);
+    render();
+  }
+
+  /* ============================ 工具栏（按原版分类） ============================ */
+  function setTool(t) {
+    state.tool = t;
+    state.hover = null;
+    document.querySelectorAll('.tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
+    canvas.style.cursor = t === 'select' ? 'default' : 'crosshair';
+    updateHint();
+  }
+
+  function buildToolbar() {
+    const bar = document.getElementById('tools');
+    bar.innerHTML = '';
+    // 选择工具
+    const sel = document.createElement('button');
+    sel.className = 'tool'; sel.dataset.tool = 'select'; sel.textContent = '选择/拖动';
+    sel.onclick = () => { setTool('select'); state.pending = null; };
+    bar.appendChild(sel);
+
+    for (const [cat, catName] of CATS) {
+      const items = Object.keys(TYPES).filter(k => TYPES[k].cat === cat);
+      if (!items.length) continue;
+      const head = document.createElement('div'); head.className = 'cat'; head.textContent = catName;
+      bar.appendChild(head);
+
+      const more = items.filter(k => TYPES[k].more).map(k => ({ k, def: TYPES[k] }));
+      const main = items.filter(k => !TYPES[k].more).map(k => ({ k, def: TYPES[k] }));
+      for (const { k, def } of main) bar.appendChild(toolBtn(k, def));
+      if (more.length) {
+        const div = document.createElement('div'); div.className = 'divider'; bar.appendChild(div);
+        const moreBtn = document.createElement('button'); moreBtn.className = 'tool more-toggle'; moreBtn.textContent = '更多 ▾';
+        const moreWrap = document.createElement('div'); moreWrap.className = 'more-wrap'; moreWrap.style.display = 'none';
+        for (const { k, def } of more) moreWrap.appendChild(toolBtn(k, def));
+        moreBtn.onclick = () => { moreWrap.style.display = moreWrap.style.display === 'none' ? 'block' : 'none'; moreBtn.textContent = moreWrap.style.display === 'none' ? '更多 ▾' : '更多 ▴'; };
+        bar.appendChild(moreBtn);
+        bar.appendChild(moreWrap);
+      }
+    }
+  }
+
+  function toolBtn(k, def) {
+    const b = document.createElement('button');
+    b.className = 'tool'; b.dataset.tool = k;
+    b.innerHTML = `<span class="ic">${def.icon || ''}</span><span>${def.label}</span>`;
+    b.title = def.label;
+    b.onclick = () => { setTool(k); state.pending = null; };
+    return b;
+  }
+
+  /* ============================ 全局控件 ============================ */
+  /* ---------------- 观察者（observer 模式） ---------------- */
+  function defaultObserver() {
+    return { x: state.cam.x + (W * 0.55) / state.cam.scale, y: state.cam.y, r: 30 };
+  }
+  function ensureObserver() {
+    if (!state.settings.observer) state.settings.observer = defaultObserver();
+    return state.settings.observer;
+  }
+  function setViewMode(mode) {
+    const valid = ['rays', 'extended', 'images', 'observer'];
+    state.settings.mode = valid.indexOf(mode) >= 0 ? mode : 'rays';
+    if (state.settings.mode === 'observer') ensureObserver();
+    syncViewControls();
+    render();
+  }
+  function syncViewControls() {
+    const sel = document.getElementById('viewMode');
+    if (sel) sel.value = state.settings.mode || 'rays';
+    const dens = activeDensity();
+    const rEl = document.getElementById('rayDensity'), rv = document.getElementById('rdv');
+    if (rEl) rEl.value = dens;
+    if (rv) rv.textContent = dens.toFixed(2);
+    const box = document.getElementById('obsBox');
+    const on = (state.settings.mode || 'rays') === 'observer';
+    if (box) box.style.display = on ? '' : 'none';
+    const ob = state.settings.observer;
+    if (ob) {
+      const x = document.getElementById('obsX'), y = document.getElementById('obsY'), r = document.getElementById('obsR');
+      if (x) x.value = Math.round(ob.x);
+      if (y) y.value = Math.round(ob.y);
+      if (r) r.value = Math.round(ob.r);
+    }
+  }
+  function applyObserverInput() {
+    const ob = ensureObserver();
+    const num = (id, dflt) => {
+      const el = document.getElementById(id);
+      if (!el) return dflt;
+      const v = parseFloat(el.value);
+      return isFinite(v) ? v : dflt;
+    };
+    ob.x = num('obsX', ob.x);
+    ob.y = num('obsY', ob.y);
+    ob.r = Math.max(4, num('obsR', ob.r));
+    render();
+  }
+
+  /* ---------------- 主题 ---------------- */
+  function applyTheme(name, opts) {
+    const key = THEMES[name] ? name : 'dark';
+    state.settings.theme = key;
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.setAttribute('data-theme', key);
+    }
+    const sel = document.getElementById && document.getElementById('themeSel');
+    if (sel) sel.value = key;
+    // 主题变了，浅色/深色下波长色要重新压暗，必须整幅重画
+    if (!opts || opts.render !== false) render();
+  }
+
+  function setCorrectBrightness(on) {
+    state.settings.correctBrightness = !!on;
+    syncColorControls();
+    render();
+  }
+
+  function setColorMode(mode) {
+    const valid = ['linear', 'linearRGB', 'reinhard', 'colorizedIntensity'];
+    state.settings.colorMode = valid.indexOf(mode) >= 0 ? mode : 'linear';
+    syncColorControls();
+    render();
+  }
+
+  function syncColorControls() {
+    const cb = document.getElementById('correctBrightness');
+    if (cb) cb.checked = !!state.settings.correctBrightness;
+    const row = document.getElementById('colorModeRow');
+    if (row) row.style.display = state.settings.correctBrightness ? '' : 'none';
+    const sel = document.getElementById('colorMode');
+    if (sel) sel.value = state.settings.colorMode || 'linear';
+  }
+
+  function bindGlobals() {
+    const s = state.settings;
+    document.getElementById('rayDensity').oninput = e => {
+      const v = setActiveDensity(parseFloat(e.target.value));
+      document.getElementById('rdv').textContent = v.toFixed(2);
+      render();
+    };
+    document.getElementById('simColors').onchange = e => { s.simulateColors = e.target.checked; renderProps(); render(); };
+    document.getElementById('defWave').oninput = e => { s.defaultWavelength = parseFloat(e.target.value); document.getElementById('dwv').textContent = s.defaultWavelength; render(); };
+    // 截断用对数刻度：一条光线的亮度 ≈ 总亮度/条数，线性刻度根本扫不到有用的区间
+    document.getElementById('cutoff').oninput = e => {
+      s.cutoff = Math.pow(10, parseFloat(e.target.value));
+      document.getElementById('cov').textContent = fmtCutoff(s.cutoff);
+      render();
+    };
+    document.getElementById('showGrid').onchange = e => { s.showGrid = e.target.checked; render(); };
+    const e3 = document.getElementById('emit3d');
+    if (e3) e3.onchange = e => { s.emit3d = !!e.target.checked; trace3Res = null; render(); };
+    const thSel = document.getElementById('themeSel');
+    if (thSel) thSel.onchange = e => applyTheme(e.target.value);
+    const cbEl = document.getElementById('correctBrightness');
+    if (cbEl) cbEl.onchange = e => setCorrectBrightness(e.target.checked);
+    const cmEl = document.getElementById('colorMode');
+    if (cmEl) cmEl.onchange = e => setColorMode(e.target.value);
+    const vmSel = document.getElementById('viewMode');
+    if (vmSel) vmSel.onchange = e => setViewMode(e.target.value);
+    const cpSel = document.getElementById('camPreset');
+    if (cpSel) cpSel.onchange = e => setCamPreset(e.target.value);
+    for (const id of ['obsX', 'obsY', 'obsR']) {
+      const el = document.getElementById(id);
+      if (el) el.oninput = applyObserverInput;
+    }
+
+    document.getElementById('clearBtn').onclick = () => {
+      if (!state.objects.length) return;
+      state.objects = []; state.hover = null;
+      pushHistory();
+      setSelection([]); render();
+    };
+    document.getElementById('undoBtn').onclick = () => undo();
+    document.getElementById('redoBtn').onclick = () => redo();
+    const copyBtn = document.getElementById('copyBtn');
+    if (copyBtn) copyBtn.onclick = () => duplicateSelection();
+    document.getElementById('resetView').onclick = () => { state.cam = { x: -50, y: 0, scale: 1 }; render(); };
+    document.getElementById('saveBtn').onclick = saveScene;
+    document.getElementById('loadBtn').onclick = () => document.getElementById('fileInput').click();
+    document.getElementById('fileInput').onchange = loadScene;
+    document.getElementById('pngBtn').onclick = exportPNG;
+    document.getElementById('demoBtn').onclick = loadDemo;
+  }
+
+  function serialize() {
+    return JSON.stringify({ objects: state.objects, settings: state.settings, cam: state.cam }, null, 2);
+  }
+  function saveScene() {
+    const blob = new Blob([serialize()], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = 'ray-optics-scene.json'; a.click();
+    URL.revokeObjectURL(a.href);
+  }
+  function loadScene(e) {
+    const f = e.target.files[0]; if (!f) return;
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const data = JSON.parse(r.result);
+        // JSON 不保存函数：按 type 用 create() 重建，恢复 emit/intersect/interact 方法
+        state.objects = (data.objects || []).map(o => rehydrate(o)).filter(Boolean);
+        if (data.settings) Object.assign(state.settings, data.settings);
+        if (data.cam) state.cam = data.cam;
+        state.hover = null; state.selection = []; state.selected = null;
+        pushHistory();
+        applyTheme(state.settings.theme || 'dark', { render: false });   // 面板配色跟着场景走
+        syncGlobals(); renderProps(); render();
+      } catch (err) { alert('载入失败: ' + err.message); }
+    };
+    r.readAsText(f);
+    e.target.value = '';
+  }
+  function syncGlobals() {
+    const dens = activeDensity();
+    document.getElementById('rayDensity').value = dens;
+    document.getElementById('rdv').textContent = dens.toFixed(2);
+    document.getElementById('simColors').checked = state.settings.simulateColors;
+    document.getElementById('defWave').value = state.settings.defaultWavelength;
+    document.getElementById('dwv').textContent = state.settings.defaultWavelength;
+    document.getElementById('cutoff').value = Math.log10(Math.max(1e-9, state.settings.cutoff));
+    document.getElementById('cov').textContent = fmtCutoff(state.settings.cutoff);
+    document.getElementById('showGrid').checked = state.settings.showGrid;
+    const e3cb = document.getElementById('emit3d');
+    if (e3cb) e3cb.checked = state.settings.emit3d !== false;
+    const thSel = document.getElementById('themeSel');
+    if (thSel) thSel.value = state.settings.theme || 'dark';
+    syncColorControls();
+    syncViewControls();
+    sync3dControls();
+  }
+  function exportPNG() {
+    const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = 'ray-optics.png'; a.click();
+  }
+
+  /* ============================ 默认演示场景 ============================ */
+  function loadDemo() {
+    state.objects = [
+      TYPES.pointSource.create({ x: -260, y: 0, brightness: 1, wavelength: 550 }),
+      TYPES.idealLens.create({ p1: { x: 0, y: -110 }, p2: { x: 0, y: 110 }, focalLength: 100 }),
+      TYPES.mirror.create({ p1: { x: 220, y: -110 }, p2: { x: 220, y: 110 } }),
+      TYPES.grating.create({ p1: { x: 0, y: 130 }, p2: { x: 0, y: 200 }, lineDensity: 1000 }),
+    ];
+    for (const o of state.objects) if (!o.name) o.name = uniqueName(o.type);
+    state.cam = { x: -10, y: 0, scale: 1 };
+    state.hover = null;
+    pushHistory();
+    setSelection([]); render();
+  }
+
+  /* ============================ 调试接口 ============================ */
+  // 便于浏览器控制台与自动化测试访问内部状态
+  if (typeof window !== 'undefined') {
+    window.__rayApp = {
+      state, render, renderProps, select, setSelection, hitTest, s2w, w2s, addObject, TYPES, O,
+      isSelected, duplicateSelection, copySelection, pasteClipboard, deleteSelection,
+      undo, redo, history, objBounds, translateObj, cloneObjects, updateHistoryButtons, pushHistory,
+      getHandles, applyHandle, bulgeHandlePos, setBulgeFromPoint,
+      uniqueName, rehydrate, applyNumInput,
+      setViewMode, ensureObserver, syncViewControls, imagePoints, applyObserverInput, syncGlobals,
+      activeDensity, setActiveDensity, fmtCutoff,
+      applyTheme, setCorrectBrightness, setColorMode, syncColorControls,
+      effectiveColorMode, rayRelCorrect, toneMapLightLayer, THEMES, lightLayerInfo,
+      // 绘制形态（测试用：直接调单个元件的绘制分支）
+      drawElement, halfPlaneQuad, rayPts, glassFillOf, gratingDash,
+      // 3D：视图切换与相机
+      setView, is3dView, render3d, syncViewTabs, bindViewTabs,
+      setCamPreset, sync3dControls, syncPivot3,
+      view3d: (typeof window !== 'undefined' ? window.View3D : null),
+    };
+  }
+
+  /* ============================ 启动 ============================ */
+  buildToolbar();
+  bindGlobals();
+  bindViewTabs();
+  applyTheme(state.settings.theme || 'dark', { render: false });   // 同步面板 CSS 变量
+  syncGlobals();
+  setTool('select');
+  loadDemo();
+  // 以演示场景作为撤销基线
+  history.stack = []; history.idx = -1; history.key = null;
+  pushHistory();
+  window.addEventListener('resize', resize);
+  if (typeof ResizeObserver !== 'undefined' && canvas.parentElement) {
+    // 预览面板/窗口尺寸变化时自动重排画布（避免初始 0 高度导致画面错位）
+    new ResizeObserver(() => resize()).observe(canvas.parentElement);
+  }
+  resize();
+})();
