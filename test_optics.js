@@ -2106,5 +2106,54 @@ const dist = O.vec.dist;
     check('正交百叶: 回到纸面的光线仍是 P（斜置不改变面内偏振）', ok2, det2.join(' · '));
   }
 
+// ---- 35. 主循环 FIFO：head 游标必须与旧 Array.shift() 结果逐位相同 ----
+/* 这是 B1 的回归护栏：把当前源码里的游标版就地替换回 shift() 版，
+   在独立的 vm 上下文里跑出第二份引擎，同一场景对比整份 rays JSON。
+   只要出队顺序变了一点点（BFS 变 DFS、分支前后颠倒），这里立刻红。 */
+{
+  const fs = require('fs'), path = require('path'), vm = require('vm');
+  const src = fs.readFileSync(path.join(__dirname, 'optics.js'), 'utf8');
+  const oldSrc = src
+    .replace('while (head < queue.length && n < maxRays)', 'while (queue.length && n < maxRays)')
+    .replace('const r = queue[head++];', 'const r = queue.shift();');
+  check('主循环: 参考实现确实换回了 shift()（护栏自身有效）',
+    oldSrc !== src && oldSrc.includes('const r = queue.shift();') && oldSrc.includes('while (queue.length && n < maxRays)'));
+
+  const mod = { exports: {} };
+  vm.runInNewContext(oldSrc, { module: mod, exports: mod.exports, console }, { filename: 'optics.shift.js' });
+  const Oshift = mod.exports;
+
+  const buildScene = (maxRays) => {
+    const objects = [];
+    for (let i = 0; i < 8; i++) {
+      objects.push(O.TYPES.pointSource.create({ x: -300 + i * 20, y: -140 + i * 35, brightness: 1, wavelength: 550 }));
+    }
+    // 玻璃块每次命中都会分出反射 + 透射两支，把队列撑深，才测得出顺序差异
+    for (const dx of [-60, 40, 140]) {
+      objects.push(O.TYPES.glassBlock.create({
+        verts: [{ x: dx - 25, y: -160 }, { x: dx + 25, y: -160 }, { x: dx + 25, y: 160 }, { x: dx - 25, y: 160 }],
+        refIndex: 1.5,
+      }));
+    }
+    return {
+      objects,
+      settings: { rayDensity: 0.12, cutoff: 1e-7, maxDepth: 40, maxRays, far: 6000, simulateColors: false },
+    };
+  };
+  const digest = (res) => JSON.stringify({ n: res.rayCount, pruned: res.pruned, rays: res.rays });
+
+  const sc = buildScene(20000);
+  const a = O.trace(sc), b = Oshift.trace(sc);
+  check('主循环: 2 万条预算内 rays 与旧 shift() 逐位相同',
+    digest(a) === digest(b), `rayCount ${a.rayCount}/${b.rayCount} · rays ${a.rays.length}/${b.rays.length}`);
+  check('主循环: 分支场景确实把队列撑起来了（不是空测）',
+    a.rayCount > 2000 && a.rays.length > 500, `rayCount=${a.rayCount} rays=${a.rays.length}`);
+
+  // 预算打满时同样不能改出队顺序（退出条件从 queue.length 改成 head < queue.length 也要等价）
+  const sc2 = buildScene(7000);
+  check('主循环: 预算打满时两者仍逐位相同',
+    digest(O.trace(sc2)) === digest(Oshift.trace(sc2)));
+}
+
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
 process.exit(fail ? 1 : 0);
