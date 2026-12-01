@@ -433,6 +433,86 @@ app.setSelection([placedAS]); app.renderProps();
 }
 resetScene([keepArc]); app.setSelection([keepArc]); app.render();
 
+/* 9e. Shift 横平竖直放置：按位移主轴把第二点吸附到水平/竖直 */
+resetScene([]);
+st.tool = 'mirror'; app.render();
+check('放置提示写明 Shift 横平竖直', /Shift/.test(byId['hint'].innerHTML) && /横平竖直/.test(byId['hint'].innerHTML),
+  byId['hint'].innerHTML);
+st.tool = 'pointSource'; app.render();
+check('点放置不提示 Shift（无效操作不误导）', !/横平竖直/.test(byId['hint'].innerHTML), byId['hint'].innerHTML);
+st.tool = 'mirror'; app.render();
+fireCanvas('mousedown', at({ x: -100, y: -20 }));
+fireCanvas('mousemove', Object.assign(at({ x: 120, y: 30 }), { shiftKey: true }));
+check('Shift 预览即吸附为水平', !!st.pending && Math.abs(st.pending.obj.p2.y + 20) < 1e-6
+  && Math.abs(st.pending.obj.p2.x - 120) < 1e-6,
+  st.pending ? JSON.stringify(st.pending.obj.p2) : 'no pending');
+fireCanvas('mousedown', Object.assign(at({ x: 120, y: 30 }), { shiftKey: true }));
+check('Shift 两击放置水平镜', st.objects.length === 1 && Math.abs(st.objects[0].p2.y + 20) < 1e-6,
+  st.objects[0] ? JSON.stringify(st.objects[0].p2) : 'none');
+st.tool = 'select';
+
+resetScene([]);
+st.tool = 'mirror';
+fireCanvas('mousedown', at({ x: -100, y: -20 }));
+fireCanvas('mousedown', Object.assign(at({ x: -95, y: 100 }), { shiftKey: true }));
+check('Shift 按竖直主轴吸附', st.objects.length === 1 && Math.abs(st.objects[0].p2.x + 100) < 1e-6,
+  st.objects[0] ? JSON.stringify(st.objects[0].p2) : 'none');
+st.tool = 'select';
+
+resetScene([]);
+st.tool = 'mirror';
+fireCanvas('mousedown', at({ x: -100, y: -20 }));
+fireCanvas('mousedown', at({ x: 120, y: 30 }));
+check('不按 Shift 保持自由放置', st.objects.length === 1
+  && Math.abs(st.objects[0].p2.x - 120) < 1e-6 && Math.abs(st.objects[0].p2.y - 30) < 1e-6,
+  st.objects[0] ? JSON.stringify(st.objects[0].p2) : 'none');
+st.tool = 'select';
+
+resetScene([]);
+st.tool = 'parabolicMirror';
+fireCanvas('mousedown', at({ x: -100, y: -100 }));
+fireCanvas('mousemove', Object.assign(at({ x: 80, y: -92 }), { shiftKey: true }));
+check('曲线 Shift 预览端点水平', !!st.pending && Math.abs(st.pending.obj.p2.y + 100) < 1e-6,
+  st.pending ? JSON.stringify(st.pending.obj.p2) : 'no pending');
+fireCanvas('mousedown', Object.assign(at({ x: 80, y: -92 }), { shiftKey: true }));
+check('曲线 Shift 第二击端点水平', !!st.pending && st.pending.stage === 2
+  && Math.abs(st.pending.obj.p2.y + 100) < 1e-6,
+  st.pending ? JSON.stringify(st.pending.obj.p2) : 'no pending');
+fireWindow('keydown', { key: 'Escape' });
+st.tool = 'select';
+
+resetScene([]);
+st.tool = 'angleSource';
+fireCanvas('mousedown', at({ x: -100, y: 0 }));
+fireCanvas('mousemove', Object.assign(at({ x: 200, y: 10 }), { shiftKey: true }));
+check('角度光源 Shift 朝向预览水平向右', !!st.pending && Math.abs(st.pending.obj.rot - 90) < 1e-6,
+  'rot=' + (st.pending && st.pending.obj.rot));
+fireCanvas('mousedown', Object.assign(at({ x: 200, y: 10 }), { shiftKey: true }));
+check('角度光源 Shift 提交为 90°', st.objects.length === 1 && Math.abs(st.objects[0].rot - 90) < 1e-6,
+  'rot=' + (st.objects[0] && st.objects[0].rot));
+st.tool = 'select';
+
+resetScene([]);
+st.tool = 'angleSource';
+fireCanvas('mousedown', at({ x: -100, y: 0 }));
+fireCanvas('mousedown', Object.assign(at({ x: -105, y: 100 }), { shiftKey: true }));
+check('角度光源 Shift 提交为竖直向下 0°', st.objects.length === 1 && Math.abs(st.objects[0].rot) < 1e-6,
+  'rot=' + (st.objects[0] && st.objects[0].rot));
+st.tool = 'select';
+
+resetScene([]);
+st.tool = 'protractor';
+fireCanvas('mousedown', at({ x: 0, y: 0 }));
+fireCanvas('mousemove', Object.assign(at({ x: 80, y: 10 }), { shiftKey: true }));
+check('量角器 Shift 零点预览水平', !!st.pending && Math.abs(st.pending.obj.p2.y) < 1e-6,
+  st.pending ? JSON.stringify(st.pending.obj.p2) : 'no pending');
+fireCanvas('mousedown', Object.assign(at({ x: 80, y: 10 }), { shiftKey: true }));
+check('量角器 Shift 提交零点水平', st.objects.length === 1 && Math.abs(st.objects[0].p2.y) < 1e-6,
+  st.objects[0] ? JSON.stringify(st.objects[0].p2) : 'none');
+st.tool = 'select';
+
+resetScene([keepArc]); app.setSelection([keepArc]); app.render();
+
 // 属性面板：曲率可编辑
 app.setSelection([st.objects[0]]); app.render();
 const arcLabels = [];

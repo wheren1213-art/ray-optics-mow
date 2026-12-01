@@ -354,6 +354,14 @@
     return label + ' ' + Date.now();
   }
 
+  // Shift 放置：把目标点按位移较大的主轴吸附到水平/竖直（等长时取水平）。
+  // 只改“放置时跟手的那个点”，不改元件自身几何定义。
+  function orthoPoint(p, anchor) {
+    if (!anchor) return p;
+    const dx = p.x - anchor.x, dy = p.y - anchor.y;
+    return Math.abs(dx) >= Math.abs(dy) ? { x: p.x, y: anchor.y } : { x: anchor.x, y: p.y };
+  }
+
   function addObject(type, p) {
     const def = TYPES[type];
     const pl = def.placement;
@@ -392,19 +400,23 @@
     render();
   }
 
-  function finishPending(wp) {
+  function finishPending(wp, shift) {
     const { obj, type } = state.pending;
     const pl = TYPES[type].placement;
     if (pl === 'aim') {
-      // 第二下落点：朝向 = 从光源指向该点；几乎重合时保留上一次的朝向
-      const d = Math.hypot(wp.x - obj.x, wp.y - obj.y);
-      if (d > 4) obj.rot = Math.round(Math.atan2(wp.x - obj.x, wp.y - obj.y) * 1800 / Math.PI) / 10;
+      // 第二下落点：朝向 = 从光源指向该点；几乎重合时保留上一次的朝向。
+      // Shift 时先吸附到水平/竖直，得到 0/90/180/270 四向。
+      const q = shift ? orthoPoint(wp, obj) : wp;
+      const d = Math.hypot(q.x - obj.x, q.y - obj.y);
+      if (d > 4) obj.rot = Math.round(Math.atan2(q.x - obj.x, q.y - obj.y) * 1800 / Math.PI) / 10;
     } else if (pl === 'line' || pl === 'axis') {
-      obj.p2 = { x: wp.x, y: wp.y };
+      const q = shift ? orthoPoint(wp, obj.p1) : wp;
+      obj.p2 = { x: q.x, y: q.y };
     } else if (pl === 'curve') {
       if ((state.pending.stage || 1) === 1) {
         // 第一步：定下第二个端点，进入曲率调整
-        let p2 = { x: wp.x, y: wp.y };
+        const q = shift ? orthoPoint(wp, obj.p1) : wp;
+        let p2 = { x: q.x, y: q.y };
         if (Math.hypot(p2.x - obj.p1.x, p2.y - obj.p1.y) < 8) {
           p2 = { x: obj.p1.x + 80, y: obj.p1.y };  // 两点重合时给个默认长度
         }
@@ -416,8 +428,9 @@
       // 第二步：确认曲率，提交
     } else if (pl === 'centerR') {
       if (type === 'protractor') {
-        // 圆心已在 p1；这一步定零点方向与半径
-        obj.p2 = { x: wp.x, y: wp.y };
+        // 圆心已在 p1；这一步定零点方向与半径。Shift 时零点只在水平/竖直。
+        const q = shift ? orthoPoint(wp, obj.p1) : wp;
+        obj.p2 = { x: q.x, y: q.y };
       } else {
         const c = obj.center;
         const r = Math.hypot(wp.x - c.x, wp.y - c.y);
@@ -813,7 +826,7 @@
     }
 
     if (state.tool !== 'select') {
-      if (state.pending) { finishPending(wp); }
+      if (state.pending) { finishPending(wp, e.shiftKey); }
       else { addObject(state.tool, wp); }
       return;
     }
@@ -1010,9 +1023,11 @@
     if (state.pending) {
       const pl = TYPES[state.pending.type].placement;
       const obj = state.pending.obj;
+      const shift = !!e.shiftKey;
       if (pl === 'centerR') {
-        if (type === 'protractor') {
-          obj.p2 = { x: wp.x, y: wp.y };         // 零点方向 + 半径一起跟手
+        if (state.pending.type === 'protractor') {
+          const q = shift ? orthoPoint(wp, obj.p1) : wp;
+          obj.p2 = { x: q.x, y: q.y };           // 零点方向 + 半径一起跟手
         } else {
           obj.radius = Math.hypot(wp.x - obj.center.x, wp.y - obj.center.y);
         }
@@ -1023,7 +1038,7 @@
         if (!last || Math.hypot(wp.x - last.x, wp.y - last.y) > 1.5 / state.cam.scale) stk.push({ x: wp.x, y: wp.y });
       } else if (pl === 'curve') {
         if ((state.pending.stage || 1) === 1) {
-          obj.p2 = wp;
+          obj.p2 = shift ? orthoPoint(wp, obj.p1) : wp;
         } else {
           // 第二步：鼠标位置决定第三点。圆弧镜可任意摆放（自由第三点），
           // 抛物面镜必须关于轴对称，所以取鼠标到弦的有符号垂距当拱高。
@@ -1031,10 +1046,11 @@
         }
       } else if (pl === 'aim') {
         // 第二下还没点之前，朝向跟着鼠标走（扇形预览由 render 画）
-        const d = Math.hypot(wp.x - obj.x, wp.y - obj.y);
-        if (d > 4) obj.rot = Math.atan2(wp.x - obj.x, wp.y - obj.y) * 180 / Math.PI;
+        const q = shift ? orthoPoint(wp, obj) : wp;
+        const d = Math.hypot(q.x - obj.x, q.y - obj.y);
+        if (d > 4) obj.rot = Math.atan2(q.x - obj.x, q.y - obj.y) * 180 / Math.PI;
       } else {
-        obj.p2 = wp;
+        obj.p2 = shift ? orthoPoint(wp, obj.p1) : wp;
       }
       render();
       return;
@@ -2285,12 +2301,15 @@
 
   function placementHint(type) {
     const p = TYPES[type].placement;
-    return p === 'line' || p === 'axis' ? '点两点确定位置'
+    const base = p === 'line' || p === 'axis' ? '点两点确定位置'
       : p === 'curve' ? '先点两端点定口径，再移动鼠标拖出曲率，第三下确认'
         : p === 'aim' ? '先点一下定光源位置，第二下点出朝向'
           : p === 'point' ? '点击画布放置'
           : p === 'centerR' ? '点圆心，再拖出半径'
             : p === 'box' ? '点击一处生成方块' : '点击放置';
+    const ortho = p === 'line' || p === 'axis' || p === 'curve' || p === 'aim'
+      || (p === 'centerR' && type === 'protractor');
+    return ortho ? base + ' · 按住 <b>Shift</b> 横平竖直' : base;
   }
 
   function updateHint() {

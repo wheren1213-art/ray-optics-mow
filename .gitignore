@@ -7,6 +7,12 @@ _shots/
 # 本机工具数据（WorkBuddy 记忆、会话缓存），不进版本库
 .workbuddy/
 
+# 发布 staging（只放对外站点需要的文件，源目录仍是本仓库根）
+_publish/
+
+# 发布应用标记（本机状态，不属于源码）
+*.genie
+
 # 备份 / 临时
 *.tmp
 *.bak
