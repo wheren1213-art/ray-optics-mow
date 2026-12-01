@@ -100,6 +100,8 @@
     .btn:disabled { opacity: .38; cursor: default; border-color: var(--line); background: var(--panel2); }
     .btnrow { display: flex; gap: 6px; }
     .btnrow .btn { flex: 1; }
+    .align-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 4px 0 6px; }
+    .align-grid .btn { margin: 0; padding: 6px 2px; font-size: 12px; white-space: nowrap; }
     .topbar { display: flex; gap: 6px; margin-bottom: 6px; }
     .topbar .btn { flex: 1; margin-bottom: 0; padding: 7px 6px; }
     .btn.danger { color: var(--danger); border-color: var(--danger); opacity: .9; }
@@ -173,6 +175,17 @@
       <h3>属性</h3>
       <div id="props"></div>
 
+      <h3>对齐（多选）</h3>
+      <div class="align-grid">
+        <button class="btn" id="alignLeft" type="button" title="左边缘对齐到选区最左侧">左对齐</button>
+        <button class="btn" id="alignHCenter" type="button" title="水平居中：各元件中心 x 对齐到选区中心">左右居中</button>
+        <button class="btn" id="alignRight" type="button" title="右边缘对齐到选区最右侧">右对齐</button>
+        <button class="btn" id="alignTop" type="button" title="上边缘对齐到选区最上方">顶对齐</button>
+        <button class="btn" id="alignVCenter" type="button" title="垂直居中：各元件中心 y 对齐到选区中心">上下居中</button>
+        <button class="btn" id="alignBottom" type="button" title="下边缘对齐到选区最下方">底对齐</button>
+      </div>
+      <div class="hint">选中 2 个以上元件后可用，以选区外接框为基准；锁定元件作参考但不移动。</div>
+
       <h3>全局设置</h3>
       <div class="row"><label>视图模式</label><select id="viewMode">
         <option value="rays">光线</option>
@@ -242,6 +255,7 @@
         • <b>曲线类（抛物面镜、圆弧镜、曲线镜、自定义镜/玻璃/曲面）</b>：先点两点定<b>两端</b>（口径），再移动鼠标拖出<b>曲率</b>，第三下确认。选中后可直接拖<b>空心圆</b>改曲率（抛物面镜的空心圆是焦点，拖远变平、拖近变弯；圆弧镜的空心圆在弧顶）。<br>
         • <b>选择模式</b>下：鼠标移到元件上会高亮，点击选中，<b>拖动主体平移</b>，拖端点/圆心手柄改形状。<br>
         • <b>多选</b>：空白处按住左键拖动<b>框选</b>；<code>Shift+点击</code> 加选/减选；<code>Ctrl+A</code> 全选。多选后拖任意一个可整体移动。<br>
+        • <b>对齐</b>：选中 2 个以上元件后，右侧「对齐（多选）」可按左/右/上/下边缘或水平/垂直居中排列，以选区外接框为基准；锁定元件只作参考不移动。<br>
         • <b>复制</b>：<code>Ctrl+D</code> 原位复制、<code>Ctrl+C</code>/<code>Ctrl+V</code> 复制粘贴；复制出的元件会自动被选中，可直接拖动。<br>
         • <b>撤销 / 重做</b>：<code>Ctrl+Z</code> / <code>Ctrl+Shift+Z</code>（或 <code>Ctrl+Y</code>），右侧"场景"里也有按钮。<br>
         • 选中后右侧"属性"可改<b>位置坐标</b>与参数；方向键微调，<code>Del</code> 删除，<code>Esc</code> 取消。<br>

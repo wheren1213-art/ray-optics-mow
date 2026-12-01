@@ -455,7 +455,7 @@
     for (const o of (list || [])) if (o && out.indexOf(o) < 0) out.push(o);
     state.selection = out;
     state.selected = out.length === 1 ? out[0] : null;
-    renderProps(); updateHint();
+    renderProps(); updateHint(); syncAlignButtons();
     syncPivot3();                 // 3D：选中什么就绕什么转
   }
   function select(obj) { setSelection(obj ? [obj] : []); }
@@ -494,7 +494,7 @@
     state.objects = rebuildObjects(json);
     state.selection = []; state.selected = null; state.hover = null;
     state.drag = null; state.box = null; state.pending = null;
-    renderProps(); render();
+    renderProps(); syncAlignButtons(); render();
     scheduleAutosave();       // 撤销/重做也要写盘，否则刷新后回到撤销前的场景
   }
 
@@ -518,6 +518,17 @@
     const u = document.getElementById('undoBtn'), r = document.getElementById('redoBtn');
     if (u) { u.disabled = history.idx <= 0; u.title = '撤销 ' + (history.idx > 0 ? '' : '(无可撤销)'); }
     if (r) { r.disabled = history.idx >= history.stack.length - 1; }
+  }
+
+  const ALIGN_IDS = ['alignLeft', 'alignHCenter', 'alignRight', 'alignTop', 'alignVCenter', 'alignBottom'];
+  function syncAlignButtons() {
+    const usable = state.selection.filter(o => o && objBounds(o));
+    const movable = usable.some(o => !o.locked);
+    const ok = usable.length >= 2 && movable;
+    for (const id of ALIGN_IDS) {
+      const b = document.getElementById(id);
+      if (b) b.disabled = !ok;
+    }
   }
 
   /* ---------- 复制 / 粘贴 ---------- */
@@ -776,6 +787,32 @@
     if (obj.verts) obj.verts = obj.verts.map(v => ({ x: v.x + dx, y: v.y + dy, arc: v.arc }));
     if (obj.strokes) obj.strokes = obj.strokes.map(st => st.map(p => ({ x: p.x + dx, y: p.y + dy })));
     if (obj.origin) obj.origin = mv(obj.origin);
+  }
+
+  // 多选对齐：以选区外接框为基准。锁定元件参与定基准但不移动。
+  function alignSelection(mode) {
+    const boxes = state.selection.filter(o => o && objBounds(o)).map(o => ({ o, b: objBounds(o) }));
+    if (boxes.length < 2 || !boxes.some(x => !x.o.locked)) return false;
+    let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+    for (const x of boxes) {
+      minx = Math.min(minx, x.b.minx); maxx = Math.max(maxx, x.b.maxx);
+      miny = Math.min(miny, x.b.miny); maxy = Math.max(maxy, x.b.maxy);
+    }
+    const cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
+    for (const { o, b } of boxes) {
+      if (o.locked) continue;
+      let dx = 0, dy = 0;
+      if (mode === 'left') dx = minx - b.minx;
+      else if (mode === 'right') dx = maxx - b.maxx;
+      else if (mode === 'hcenter') dx = cx - (b.minx + b.maxx) / 2;
+      else if (mode === 'top') dy = miny - b.miny;
+      else if (mode === 'bottom') dy = maxy - b.maxy;
+      else if (mode === 'vcenter') dy = cy - (b.miny + b.maxy) / 2;
+      translateObj(o, dx, dy);
+    }
+    pushHistory('align:' + mode);
+    renderProps(); syncAlignButtons(); render();
+    return true;
   }
 
   /* ============================ 鼠标交互 ============================ */
@@ -2325,7 +2362,7 @@
     }
     if (state.tool === 'select') {
       if (state.selection.length > 1) {
-        el.innerHTML = `已选中 <span class="sel">${state.selection.length} 个元件</span> · 拖动任意一个可<b>整体移动</b> · <b>Ctrl+D</b> 复制 · <b>Del</b> 删除`;
+        el.innerHTML = `已选中 <span class="sel">${state.selection.length} 个元件</span> · 拖动任意一个可<b>整体移动</b> · 右侧「对齐」可排列 · <b>Ctrl+D</b> 复制 · <b>Del</b> 删除`;
       } else if (state.selected) {
         const t = state.selected.type;
         const rotTip = (t === 'pointSource' || t === 'angleSource') ? ' · 拖<b>黄色方块</b>旋转' : '';
@@ -3707,6 +3744,15 @@
     };
     document.getElementById('undoBtn').onclick = () => undo();
     document.getElementById('redoBtn').onclick = () => redo();
+    const alignModes = [
+      ['alignLeft', 'left'], ['alignHCenter', 'hcenter'], ['alignRight', 'right'],
+      ['alignTop', 'top'], ['alignVCenter', 'vcenter'], ['alignBottom', 'bottom'],
+    ];
+    for (const [id, mode] of alignModes) {
+      const b = document.getElementById(id);
+      if (b) b.onclick = () => alignSelection(mode);
+    }
+    syncAlignButtons();
     const copyBtn = document.getElementById('copyBtn');
     if (copyBtn) copyBtn.onclick = () => duplicateSelection();
     document.getElementById('resetView').onclick = () => { state.cam = { x: -50, y: 0, scale: 1 }; render(); };
@@ -3932,7 +3978,7 @@
       state, render, renderProps, select, setSelection, hitTest, s2w, w2s, addObject, TYPES, O,
       isSelected, duplicateSelection, copySelection, pasteClipboard, deleteSelection,
       undo, redo, history, objBounds, translateObj, cloneObjects, updateHistoryButtons, pushHistory,
-      getHandles, applyHandle, bulgeHandlePos, setBulgeFromPoint,
+      getHandles, applyHandle, bulgeHandlePos, setBulgeFromPoint, alignSelection, syncAlignButtons,
       uniqueName, rehydrate, applyNumInput, CATS, SCHEMA, SEG_TYPES,
       setViewMode, ensureObserver, syncViewControls, imagePoints, applyObserverInput, syncGlobals,
       activeDensity, setActiveDensity, fmtCutoff, cutoffHint, updateCutoffNote, updateBudgetNote,

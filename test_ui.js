@@ -128,6 +128,7 @@ canvas._rect = { left: 0, top: 0, width: 800, height: 600 };
 const byId = {};
 for (const id of ['hint', 'stat', 'props', 'tools', 'rayDensity', 'rdv', 'simColors', 'defWave', 'dwv',
   'cutoff', 'cov', 'covNote', 'budgetNote', 'showGrid', 'clearBtn', 'undoBtn', 'redoBtn', 'copyBtn', 'resetView',
+  'alignLeft', 'alignHCenter', 'alignRight', 'alignTop', 'alignVCenter', 'alignBottom',
   'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn',
   'restoreBar', 'restoreNote', 'restoreYes', 'restoreNo',
   'viewMode', 'obsBox', 'obsX', 'obsY', 'obsR', 'emit3d', 'emit3dRow',
@@ -511,6 +512,53 @@ check('量角器 Shift 提交零点水平', st.objects.length === 1 && Math.abs(
   st.objects[0] ? JSON.stringify(st.objects[0].p2) : 'none');
 st.tool = 'select';
 
+resetScene([keepArc]); app.setSelection([keepArc]); app.render();
+
+/* 9f. 多选对齐：以选区外接框为基准，锁定元件只作参考 */
+const vmirror = (x, y0, y1, locked) => {
+  const o = OptsCreate('mirror', { p1: { x, y: y0 }, p2: { x, y: y1 } });
+  if (locked) o.locked = true;
+  return o;
+};
+const makeAligned = () => [vmirror(0, 0, 100), vmirror(50, 20, 80), vmirror(20, -30, 30)];
+const bbOf = o => app.objBounds(o);
+
+resetScene(makeAligned()); app.setSelection(st.objects.slice());
+check('多选时对齐按钮启用', !byId['alignLeft'].disabled && !byId['alignVCenter'].disabled,
+  'left=' + byId['alignLeft'].disabled);
+check('单选时对齐按钮禁用', (app.setSelection([st.objects[0]]), byId['alignLeft'].disabled === true
+  && byId['alignBottom'].disabled === true));
+
+function alignCase(id, label, want) {
+  resetScene(makeAligned()); app.setSelection(st.objects.slice());
+  byId[id].onclick();
+  check(label, st.objects.every(o => Math.abs(want(bbOf(o))) < 1e-6),
+    st.objects.map(o => JSON.stringify(bbOf(o))).join(' '));
+}
+alignCase('alignLeft', '左对齐：左边缘对齐到选区最左侧', b => b.minx - 0);
+alignCase('alignRight', '右对齐：右边缘对齐到选区最右侧', b => b.maxx - 50);
+alignCase('alignTop', '顶对齐：上边缘对齐到选区最上方', b => b.miny + 30);
+alignCase('alignBottom', '底对齐：下边缘对齐到选区最下方', b => b.maxy - 100);
+alignCase('alignHCenter', '左右居中：各元件中心 x 对齐到选区中心', b => (b.minx + b.maxx) / 2 - 25);
+alignCase('alignVCenter', '上下居中：各元件中心 y 对齐到选区中心', b => (b.miny + b.maxy) / 2 - 35);
+
+resetScene(makeAligned()); app.setSelection(st.objects.slice());
+byId['alignLeft'].onclick();
+app.undo();
+check('对齐可一步撤销', Math.abs(st.objects[1].p1.x - 50) < 1e-6 && Math.abs(st.objects[2].p1.x - 20) < 1e-6,
+  st.objects.map(o => o.p1.x).join(','));
+check('撤销后选区清空且对齐按钮禁用', st.selection.length === 0 && byId['alignLeft'].disabled === true);
+
+{
+  const locked = vmirror(-40, 0, 100, true);
+  const free = vmirror(60, 20, 80);
+  resetScene([locked, free]); app.setSelection([locked, free]);
+  check('含锁定元件时对齐按钮仍可用', byId['alignLeft'].disabled === false);
+  byId['alignLeft'].onclick();
+  check('锁定元件不移动', Math.abs(locked.p1.x + 40) < 1e-6 && Math.abs(locked.p2.x + 40) < 1e-6,
+    locked.p1.x + ',' + locked.p2.x);
+  check('可移动元件对齐到锁定元件左边缘', Math.abs(free.p1.x + 40) < 1e-6, 'x=' + free.p1.x);
+}
 resetScene([keepArc]); app.setSelection([keepArc]); app.render();
 
 // 属性面板：曲率可编辑
