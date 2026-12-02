@@ -561,6 +561,108 @@ check('撤销后选区清空且对齐按钮禁用', st.selection.length === 0 &&
 }
 resetScene([keepArc]); app.setSelection([keepArc]); app.render();
 
+/* 9g. Shift 正交移动：拖元件本体与定位标都按主轴吸附 */
+{
+  const mkM = (x1, y1, x2, y2) => OptsCreate('mirror', {
+    p1: { x: x1, y: y1 }, p2: { x: x2, y: y2 },
+  });
+  const dragSel = (from, to, opts = {}) => {
+    fireCanvas('mousedown', Object.assign(at(from), opts));
+    fireWindow('mousemove', Object.assign(at(to), opts));
+    fireWindow('mouseup', Object.assign(at(to), opts));
+  };
+
+  // 单选元件上按住 Shift 按下 = 正交拖动
+  resetScene([mkM(0, 0, 0, 100)]); app.setSelection(st.objects.slice()); app.render();
+  dragSel({ x: 0, y: 50 }, { x: 60, y: 70 }, { shiftKey: true });
+  check('Shift 拖元件：主轴为水平时只改 x',
+    Math.abs(st.objects[0].p1.x - 60) < 1e-6 && Math.abs(st.objects[0].p1.y) < 1e-6,
+    JSON.stringify(st.objects[0].p1));
+
+  resetScene([mkM(0, 0, 0, 100)]); app.setSelection(st.objects.slice()); app.render();
+  dragSel({ x: 0, y: 50 }, { x: 20, y: 150 }, { shiftKey: true });
+  check('Shift 拖元件：主轴为竖直时只改 y',
+    Math.abs(st.objects[0].p1.x) < 1e-6 && Math.abs(st.objects[0].p1.y - 100) < 1e-6,
+    JSON.stringify(st.objects[0].p1));
+
+  // 拖动途中按 Shift 也生效
+  resetScene([mkM(0, 0, 0, 100)]); app.setSelection(st.objects.slice()); app.render();
+  fireCanvas('mousedown', at({ x: 0, y: 50 }));
+  fireWindow('mousemove', Object.assign(at({ x: 40, y: 40 }), { shiftKey: true }));
+  fireWindow('mouseup', at({ x: 40, y: 40 }));
+  check('拖动途中按 Shift 立即吸附到水平',
+    Math.abs(st.objects[0].p1.x - 40) < 1e-6 && Math.abs(st.objects[0].p1.y) < 1e-6,
+    JSON.stringify(st.objects[0].p1));
+
+  // 无 Shift 保持自由
+  resetScene([mkM(0, 0, 0, 100)]); app.setSelection(st.objects.slice()); app.render();
+  dragSel({ x: 0, y: 50 }, { x: 60, y: 70 });
+  check('不按 Shift 元件自由移动',
+    Math.abs(st.objects[0].p1.x - 60) < 1e-6 && Math.abs(st.objects[0].p1.y - 20) < 1e-6,
+    JSON.stringify(st.objects[0].p1));
+
+  // 多选时 Shift 点击仍是减选，不能被当成拖动
+  {
+    const a = mkM(-60, -40, -60, 40), b = mkM(60, -40, 60, 40);
+    resetScene([a, b]); app.setSelection([a, b]); app.render();
+    fireCanvas('mousedown', Object.assign(at({ x: -60, y: 0 }), { shiftKey: true }));
+    fireWindow('mouseup', at({ x: -60, y: 0 }));
+    check('多选时 Shift 点击仍是减选，不被当成拖动',
+      st.selection.length === 1 && st.selection[0] === b, 'n=' + st.selection.length);
+  }
+
+  // 端点手柄：以另一端为锚，直接把线摆正
+  resetScene([mkM(0, 0, 80, 30)]); app.setSelection(st.objects.slice()); app.render();
+  dragSel({ x: 80, y: 30 }, { x: 150, y: 25 }, { shiftKey: true });
+  check('Shift 拖 p2 手柄吸附到与 p1 同一水平线',
+    Math.abs(st.objects[0].p2.x - 150) < 1e-6 && Math.abs(st.objects[0].p2.y) < 1e-6,
+    JSON.stringify(st.objects[0].p2));
+
+  resetScene([mkM(0, 0, 80, 30)]); app.setSelection(st.objects.slice()); app.render();
+  dragSel({ x: 0, y: 0 }, { x: 10, y: 120 }, { shiftKey: true });
+  check('Shift 拖 p1 手柄吸附到与 p2 同一竖直线',
+    Math.abs(st.objects[0].p1.x - 80) < 1e-6 && Math.abs(st.objects[0].p1.y - 120) < 1e-6,
+    JSON.stringify(st.objects[0].p1));
+
+  // 点位手柄：以按下点为锚做横平竖直移动
+  {
+    const src = OptsCreate('pointSource', { x: 0, y: 0, rot: 0, spread: 60 });
+    resetScene([src]); app.setSelection([src]); app.render();
+    dragSel({ x: 0, y: 0 }, { x: 100, y: 20 }, { shiftKey: true });
+    check('Shift 拖点光源定位标只改 x',
+      Math.abs(src.x - 100) < 1e-6 && Math.abs(src.y) < 1e-6, src.x + ',' + src.y);
+  }
+
+  // 旋转手柄：吸附到四个正交方向
+  {
+    const src = OptsCreate('angleSource', { x: 0, y: 0, rot: 0, spread: 60, spreadH: 60 });
+    resetScene([src]); app.setSelection([src]); app.render();
+    const rotHandle = () => app.getHandles(src).find(h => h.k === 'rotate').p;
+    dragSel(rotHandle(), { x: 60, y: 20 }, { shiftKey: true });
+    check('Shift 拖旋转手柄锁到 90°', Math.abs(src.rot - 90) < 1e-6, 'rot=' + src.rot);
+    dragSel(rotHandle(), { x: 10, y: -80 }, { shiftKey: true });
+    check('Shift 拖旋转手柄锁到 180°', Math.abs(src.rot - 180) < 1e-6, 'rot=' + src.rot);
+  }
+
+  // 手柄无 Shift 自由
+  resetScene([mkM(0, 0, 80, 30)]); app.setSelection(st.objects.slice()); app.render();
+  dragSel({ x: 80, y: 30 }, { x: 150, y: 25 });
+  check('不按 Shift 端点手柄自由移动',
+    Math.abs(st.objects[0].p2.x - 150) < 1e-6 && Math.abs(st.objects[0].p2.y - 25) < 1e-6,
+    JSON.stringify(st.objects[0].p2));
+
+  // 提示与撤销
+  resetScene([mkM(0, 0, 0, 100)]); app.setSelection(st.objects.slice()); app.render();
+  check('选中提示写明 Shift 横平竖直移动', /Shift/.test(byId['hint'].innerHTML)
+    && /横平竖直/.test(byId['hint'].innerHTML), byId['hint'].innerHTML);
+  dragSel({ x: 0, y: 50 }, { x: 60, y: 70 }, { shiftKey: true });
+  app.undo();
+  check('Shift 正交移动可一步撤销',
+    Math.abs(st.objects[0].p1.x) < 1e-6 && Math.abs(st.objects[0].p1.y) < 1e-6,
+    JSON.stringify(st.objects[0].p1));
+}
+resetScene([keepArc]); app.setSelection([keepArc]); app.render();
+
 // 属性面板：曲率可编辑
 app.setSelection([st.objects[0]]); app.render();
 const arcLabels = [];

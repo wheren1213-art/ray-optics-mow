@@ -897,7 +897,8 @@
       for (const h of getHandles(state.selection[0])) {
         const hs = w2s(h.p);
         if (Math.hypot(hs.x - sp.x, hs.y - sp.y) < th) {
-          state.drag = { mode: 'handle', obj: state.selection[0], k: h.k, pushed: false };
+          state.drag = { mode: 'handle', obj: state.selection[0], k: h.k,
+            start: { x: wp.x, y: wp.y }, pushed: false };
           return;
         }
       }
@@ -910,6 +911,13 @@
     }
     if (hit) {
       if (e.shiftKey) {
+        // 单选元件上按 Shift 按下：视为「横平竖直拖动」，直接开始正交移动；
+        // 多选时 Shift 仍用于加选/减选，整体正交移动可在拖动途中按 Shift。
+        if (state.selection.length === 1 && isSelected(hit) && !hit.locked) {
+          state.drag = { mode: 'body', start: wp, last: wp, ortho: true, pushed: false };
+          render();
+          return;
+        }
         // Shift 点击：加入 / 移出选区
         if (isSelected(hit)) setSelection(state.selection.filter(o => o !== hit));
         else setSelection(state.selection.concat([hit]));
@@ -918,7 +926,9 @@
       }
       if (!isSelected(hit)) setSelection([hit]);
       else { renderProps(); updateHint(); }
-      if (state.selection.some(o => !o.locked)) state.drag = { mode: 'body', last: wp, pushed: false };
+      if (state.selection.some(o => !o.locked)) {
+        state.drag = { mode: 'body', start: wp, last: wp, ortho: false, pushed: false };
+      }
       render();
       return;
     }
@@ -962,8 +972,20 @@
       state.drag.last = sp;
       render();
     } else if (state.drag.mode === 'handle') {
-      applyHandle(state.drag.obj, state.drag.k, wp);
-      if (!state.drag.pushed) { pushHistory(); state.drag.pushed = true; }
+      const d = state.drag;
+      let q = wp;
+      if (e.shiftKey) {
+        const o = d.obj;
+        // 端点以另一端为锚：拖 p1/p2 可直接把线摆成水平/竖直。
+        // 旋转手柄以光源中心为锚：吸附到 0/90/180/270 四向。
+        // 其余手柄（圆心、点、曲率、顶点）以拖拽起点为锚，沿水平或竖直方向移动。
+        if (d.k === 'p1' && o.p2) q = orthoPoint(wp, o.p2);
+        else if (d.k === 'p2' && o.p1) q = orthoPoint(wp, o.p1);
+        else if (d.k === 'rotate') q = orthoPoint(wp, { x: o.x, y: o.y });
+        else q = orthoPoint(wp, d.start);
+      }
+      applyHandle(d.obj, d.k, q);
+      if (!d.pushed) { pushHistory(); d.pushed = true; }
       render();
     } else if (state.drag.mode === 'obsBody') {
       const ob = state.settings.observer;
@@ -974,10 +996,14 @@
       if (ob) ob.r = Math.max(4, Math.hypot(wp.x - ob.x, wp.y - ob.y));
       syncViewControls(); render();
     } else if (state.drag.mode === 'body') {
-      const dx = wp.x - state.drag.last.x, dy = wp.y - state.drag.last.y;
+      const d = state.drag;
+      // 以按下点为锚计算约束后的目标位置，再从上一帧目标位置算增量：
+      // Shift 中途按下/松开都不会把已丢掉的横向分量补回来，也不会跳变。
+      const target = (e.shiftKey || d.ortho) ? orthoPoint(wp, d.start) : wp;
+      const dx = target.x - d.last.x, dy = target.y - d.last.y;
       for (const o of state.selection) translateObj(o, dx, dy);
-      state.drag.last = wp;
-      if (!state.drag.pushed) { pushHistory(); state.drag.pushed = true; }
+      d.last = target;
+      if (!d.pushed) { pushHistory(); d.pushed = true; }
       render();
     }
   });
@@ -2362,11 +2388,11 @@
     }
     if (state.tool === 'select') {
       if (state.selection.length > 1) {
-        el.innerHTML = `已选中 <span class="sel">${state.selection.length} 个元件</span> · 拖动任意一个可<b>整体移动</b> · 右侧「对齐」可排列 · <b>Ctrl+D</b> 复制 · <b>Del</b> 删除`;
+        el.innerHTML = `已选中 <span class="sel">${state.selection.length} 个元件</span> · 拖动任意一个可<b>整体移动</b>（按住 <b>Shift</b> 横平竖直） · 右侧「对齐」可排列 · <b>Ctrl+D</b> 复制 · <b>Del</b> 删除`;
       } else if (state.selected) {
         const t = state.selected.type;
         const rotTip = (t === 'pointSource' || t === 'angleSource') ? ' · 拖<b>黄色方块</b>旋转' : '';
-        el.innerHTML = `已选中 <span class="sel">${TYPES[t].label}</span> · 拖动移动${rotTip} · 右侧可改坐标/参数 · 方向键微调 · <b>Ctrl+D</b> 复制 · <b>Del</b> 删除`;
+        el.innerHTML = `已选中 <span class="sel">${TYPES[t].label}</span> · 拖动移动（按住 <b>Shift</b> 横平竖直）${rotTip} · 右侧可改坐标/参数 · 方向键微调 · <b>Ctrl+D</b> 复制 · <b>Del</b> 删除`;
       } else {
         const mode = state.settings.mode || 'rays';
         const modeTip = {
