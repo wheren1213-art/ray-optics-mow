@@ -611,17 +611,25 @@ resetScene([keepArc]); app.setSelection([keepArc]); app.render();
       st.selection.length === 1 && st.selection[0] === b, 'n=' + st.selection.length);
   }
 
-  // 端点手柄：以另一端为锚，直接把线摆正
+  // 端点手柄：以自身原位置为锚，只沿一个方向移动，不靠到另一端坐标
   resetScene([mkM(0, 0, 80, 30)]); app.setSelection(st.objects.slice()); app.render();
   dragSel({ x: 80, y: 30 }, { x: 150, y: 25 }, { shiftKey: true });
-  check('Shift 拖 p2 手柄吸附到与 p1 同一水平线',
-    Math.abs(st.objects[0].p2.x - 150) < 1e-6 && Math.abs(st.objects[0].p2.y) < 1e-6,
+  check('Shift 拖 p2 手柄在原 y 上水平移动，不贴到 p1 的 y',
+    Math.abs(st.objects[0].p2.x - 150) < 1e-6 && Math.abs(st.objects[0].p2.y - 30) < 1e-6
+    && Math.abs(st.objects[0].p1.y) < 1e-6,
     JSON.stringify(st.objects[0].p2));
+
+  // 鼠标落在手柄命中容差内（非精确点），锚仍取手柄原位置，不产生漂移
+  resetScene([mkM(0, 0, 80, 30)]); app.setSelection(st.objects.slice()); app.render();
+  dragSel({ x: 85, y: 32 }, { x: 150, y: 25 }, { shiftKey: true });
+  check('Shift 拖手柄：容差内落点不造成 y 漂移',
+    Math.abs(st.objects[0].p2.y - 30) < 1e-6, 'y=' + st.objects[0].p2.y);
 
   resetScene([mkM(0, 0, 80, 30)]); app.setSelection(st.objects.slice()); app.render();
   dragSel({ x: 0, y: 0 }, { x: 10, y: 120 }, { shiftKey: true });
-  check('Shift 拖 p1 手柄吸附到与 p2 同一竖直线',
-    Math.abs(st.objects[0].p1.x - 80) < 1e-6 && Math.abs(st.objects[0].p1.y - 120) < 1e-6,
+  check('Shift 拖 p1 手柄在原 x 上竖直移动，不贴到 p2 的 x',
+    Math.abs(st.objects[0].p1.x) < 1e-6 && Math.abs(st.objects[0].p1.y - 120) < 1e-6
+    && Math.abs(st.objects[0].p2.x - 80) < 1e-6,
     JSON.stringify(st.objects[0].p1));
 
   // 点位手柄：以按下点为锚做横平竖直移动

@@ -897,8 +897,10 @@
       for (const h of getHandles(state.selection[0])) {
         const hs = w2s(h.p);
         if (Math.hypot(hs.x - sp.x, hs.y - sp.y) < th) {
+          // 锚点取手柄的精确位置（不是鼠标落点，后者可能差十几像素），
+          // 这样 Shift 约束的是「手柄自身原位置」的水平/竖直线。
           state.drag = { mode: 'handle', obj: state.selection[0], k: h.k,
-            start: { x: wp.x, y: wp.y }, pushed: false };
+            start: { x: h.p.x, y: h.p.y }, pushed: false };
           return;
         }
       }
@@ -976,13 +978,10 @@
       let q = wp;
       if (e.shiftKey) {
         const o = d.obj;
-        // 端点以另一端为锚：拖 p1/p2 可直接把线摆成水平/竖直。
-        // 旋转手柄以光源中心为锚：吸附到 0/90/180/270 四向。
-        // 其余手柄（圆心、点、曲率、顶点）以拖拽起点为锚，沿水平或竖直方向移动。
-        if (d.k === 'p1' && o.p2) q = orthoPoint(wp, o.p2);
-        else if (d.k === 'p2' && o.p1) q = orthoPoint(wp, o.p1);
-        else if (d.k === 'rotate') q = orthoPoint(wp, { x: o.x, y: o.y });
-        else q = orthoPoint(wp, d.start);
+        // 位置类手柄（两端点、圆心、点、曲率、顶点）都以自身原位置为锚，
+        // 沿水平或竖直移动，不改另一端的坐标。
+        // 旋转手柄例外：以光源中心为锚，吸附到 0/90/180/270 四向。
+        q = d.k === 'rotate' ? orthoPoint(wp, { x: o.x, y: o.y }) : orthoPoint(wp, d.start);
       }
       applyHandle(d.obj, d.k, q);
       if (!d.pushed) { pushHistory(); d.pushed = true; }
