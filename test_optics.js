@@ -1627,6 +1627,48 @@ const dist = O.vec.dist;
       approx(r.S[3] / r.S[0], -1, 1e-9), (r.S[3] / r.S[0]).toFixed(4));
   }
 
+  // ---- 30.10 圆偏振片（圆检偏器）：同旋向全通、反旋向消光、线偏振减半 ----
+  {
+    const C = (o) => O.TYPES.circularPolarizer.create(Object.assign(
+      { p1: { x: 60, y: -100 }, p2: { x: 60, y: 100 } }, o));
+    const right = { brightness: 1, polarization: 'circular', polHand: 'right' };
+    const left = { brightness: 1, polarization: 'circular', polHand: 'left' };
+
+    const rr = chain([C({ hand: 'right' })], right);
+    const rl = chain([C({ hand: 'left' })], right);
+    check('圆偏振片: 右旋片全通右旋、反旋向全灭',
+      approx(rr.brightness, 1, 1e-9) && approx(rr.S[3] / rr.S[0], 1, 1e-9) &&
+      approx(rl.brightness, 0, 1e-9),
+      `同旋向 ${rr.brightness.toFixed(4)} · 反旋向 ${rl.brightness.toFixed(4)}`);
+
+    const lr = chain([C({ hand: 'right' })], left);
+    const ll = chain([C({ hand: 'left' })], left);
+    check('圆偏振片: 左旋片全通左旋、右旋全灭',
+      approx(ll.brightness, 1, 1e-9) && approx(ll.S[3] / ll.S[0], -1, 1e-9) &&
+      approx(lr.brightness, 0, 1e-9),
+      `同旋向 ${ll.brightness.toFixed(4)} · 反旋向 ${lr.brightness.toFixed(4)}`);
+
+    const lin = chain([C({ hand: 'right' })], { brightness: 1, polarization: 'p' });
+    const unp = chain([C({ hand: 'right' })], { brightness: 1, polarization: 'unpolarized' });
+    check('圆偏振片: 线偏振与自然光透过一半并变成右旋圆偏振',
+      approx(lin.brightness, 0.5, 1e-9) && approx(lin.S[3] / lin.S[0], 1, 1e-9) &&
+      approx(unp.brightness, 0.5, 1e-9) && approx(unp.S[3] / unp.S[0], 1, 1e-9),
+      `线偏振 ${lin.brightness.toFixed(4)} · 自然光 ${unp.brightness.toFixed(4)}`);
+
+    const leak = chain([C({ hand: 'right', transmission: 0.8, extinction: 0.01 })], left);
+    check('圆偏振片: 透过率与漏光比按要求衰减',
+      approx(leak.brightness, 0.008, 1e-9), leak.brightness.toFixed(5));
+
+    // 完整闭环：0° 线偏振 → λ/4 波片(快轴 45°) → 圆检偏器选旋向
+    const PP = P({ p1: { x: -120, y: -100 }, p2: { x: -120, y: 100 }, axis: 0, extinction: 0 });
+    const QW = W({ retard: 90, fastAxis: 45 });
+    const passage = chain([PP, QW, C({ hand: 'right' })], { brightness: 1, polarization: 'p' });
+    const blocked = chain([PP, QW, C({ hand: 'left' })], { brightness: 1, polarization: 'p' });
+    check('圆偏振闭环: 起偏 → ¼ 波片 → 同旋向全通 / 反旋向全灭',
+      approx(passage.brightness, 1, 1e-9) && approx(blocked.brightness, 0, 1e-9),
+      `同旋向 ${passage.brightness.toFixed(4)} · 反旋向 ${blocked.brightness.toFixed(4)}`);
+  }
+
   // ---- 30.8 金属镜：p 分量必须反号（几何镜像），否则 45° 线偏振不会翻到 −45° ----
   {
     const m = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
@@ -1818,12 +1860,20 @@ const dist = O.vec.dist;
     check('偏振着色: 非偏振是中性灰',
       u.dop < 1e-9 && Math.max(u.rgb[0], u.rgb[1], u.rgb[2]) - Math.min(u.rgb[0], u.rgb[1], u.rgb[2]) < 3,
       `dop ${u.dop.toFixed(2)} rgb ${u.rgb.join(',')}`);
-    // 圆偏振 p/s 均等 → 也是紫，往白提一档与 45° 线偏振区分
+    // 圆偏振换两个新色相：右旋青绿、左旋琥珀金；椭圆偏振按 |S3|/S0 连续渐变
     const cr = O.polColorOf([1, 0, 0, 1]);
-    check('偏振着色: 圆偏振落在紫上（p/s 均等），并比 45° 线偏振更亮',
-      cr.kind === 'circular' && Math.abs(cr.fS - 0.5) < 1e-12 &&
-      cr.rgb[0] > m.rgb[0] && cr.rgb[2] > m.rgb[2] && cr.rgb[1] > 0,
-      `rgb ${cr.rgb.join(',')}（线偏振 45° ${m.rgb.join(',')}）`);
+    const cl = O.polColorOf([1, 0, 0, -1]);
+    check('偏振着色: 右旋圆偏振 = 青绿、左旋 = 琥珀金（与红/蓝/紫明显区分）',
+      cr.kind === 'circular' && cl.kind === 'circular' &&
+      cr.hand === 'right' && cl.hand === 'left' &&
+      cr.rgb.join() === '0,214,170' && cl.rgb.join() === '255,178,34',
+      `右旋 ${cr.rgb.join(',')} · 左旋 ${cl.rgb.join(',')}`);
+    const ell = O.polColorOf([1, Math.SQRT1_2, 0, Math.SQRT1_2]);
+    check('偏振着色: 椭圆偏振按 |S3|/S0 在分光色与圆偏振色之间连续渐变',
+      Math.abs(ell.circ - Math.SQRT1_2) < 1e-9 &&
+      ell.rgb[1] > 0 && ell.rgb[1] < cr.rgb[1] &&
+      ell.rgb[0] > cr.rgb[0] && ell.rgb[0] < c.rgb[0],
+      `椭圆 ${ell.rgb.join(',')}（P ${c.rgb.join(',')} · 右旋 ${cr.rgb.join(',')}）`);
     const dim = O.polColorOf([0.02, 0.02, 0, 0]), part = O.polColorOf([1, 0.5, 0, 0]);
     check('偏振着色: 颜色只看分光比，与亮度无关（衰减后颜色不变）',
       dim.rgb.join() === c.rgb.join(), `满亮 ${c.rgb.join(',')} · 弱光 ${dim.rgb.join(',')}`);

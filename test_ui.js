@@ -88,7 +88,7 @@ function makeRecCtx() {
     moveTo(x, y) { t.push({ op: 'moveTo', x, y }); },
     lineTo(x, y) { t.push({ op: 'lineTo', x, y }); },
     closePath() { t.push({ op: 'close' }); },
-    arc(cx, cy, r) { t.push({ op: 'arc', cx, cy, r }); },
+    arc(cx, cy, r, a0, a1, ccw) { t.push({ op: 'arc', cx, cy, r, a0, a1, ccw: !!ccw }); },
     rect(x, y, w, h) { t.push({ op: 'rect', x, y, w, h }); },
     stroke() { t.push({ op: 'stroke', w: t.lineWidth, style: t.strokeStyle, dash: t.__dash.slice(), alpha: t.globalAlpha }); },
     fill() { t.push({ op: 'fill', style: t.fillStyle, alpha: t.globalAlpha }); },
@@ -129,7 +129,7 @@ const byId = {};
 for (const id of ['hint', 'stat', 'props', 'tools', 'rayDensity', 'rdv', 'simColors', 'defWave', 'dwv',
   'cutoff', 'cov', 'covNote', 'budgetNote', 'showGrid', 'clearBtn', 'undoBtn', 'redoBtn', 'copyBtn', 'resetView',
   'alignLeft', 'alignHCenter', 'alignRight', 'alignTop', 'alignVCenter', 'alignBottom',
-  'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn',
+  'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn', 'circDemoBtn',
   'restoreBar', 'restoreNote', 'restoreYes', 'restoreNo',
   'viewMode', 'obsBox', 'obsX', 'obsY', 'obsR', 'emit3d', 'emit3dRow',
   'themeSel', 'correctBrightness', 'colorMode', 'colorModeRow', 'polColor', 'polLegendRow']) {
@@ -2468,10 +2468,10 @@ function panelButton(text) {
   {
     const T = app.TYPES;
     const names = Object.keys(T);
-    check('偏振: 元件总数 = 35（原 33 + 偏振片 + 波片）', names.length === 35, String(names.length));
+    check('偏振: 元件总数 = 36（原 33 + 偏振片 + 波片 + 圆偏振片）', names.length === 36, String(names.length));
     check('偏振: 新类型都带 UI 元数据（cat/placement/icon/label）',
-      ['polarizer', 'waveplate'].every((t) => T[t].cat && T[t].placement && T[t].icon && T[t].label),
-      ['polarizer', 'waveplate'].map((t) => T[t].cat + '/' + T[t].placement).join(' '));
+      ['polarizer', 'waveplate', 'circularPolarizer'].every((t) => T[t].cat && T[t].placement && T[t].icon && T[t].label),
+      ['polarizer', 'waveplate', 'circularPolarizer'].map((t) => T[t].cat + '/' + T[t].placement).join(' '));
   }
 
   /* ---- 偏振着色：开关、与波长着色互斥、画布上真的逐段换色 ---- */
@@ -2658,6 +2658,83 @@ function panelButton(text) {
   check('自动保存: 存储恢复后提示消失',
     A.status() === 'ok' && !/自动保存不可用/.test(byId['stat'].textContent));
   A.discard();
+}
+
+/* ==================== 圆偏振片 / 左右旋色相与箭头 / 演示场景 ==================== */
+{
+  const st = app.state;
+  const rec = (fn) => {
+    ctx2d.__ops.length = 0;
+    ctx2d.__rec = true;
+    ctx2d.lineWidth = 1; ctx2d.globalAlpha = 1;
+    ctx2d.globalCompositeOperation = 'source-over';
+    ctx2d.__dash = [];
+    fn();
+    ctx2d.__rec = false;
+    return ctx2d.__ops.slice();
+  };
+  const findReadout = () => (function find(n) {
+    if (!n) return null;
+    if (n.id === 'detReadout') return n;
+    for (const c of (n.children || [])) { const f = find(c); if (f) return f; }
+    return null;
+  })(byId['props']);
+  const detPower = () => {
+    const t = findReadout() ? (findReadout().innerHTML || findReadout().textContent || '') : '';
+    const m = /总功率 P =\s*<b>([0-9.]+)<\/b>/.exec(t);
+    return m ? parseFloat(m[1]) : NaN;
+  };
+
+  const cpR = app.TYPES.circularPolarizer.create({ p1: { x: 0, y: -80 }, p2: { x: 0, y: 80 }, hand: 'right' });
+  const cpL = app.TYPES.circularPolarizer.create({ p1: { x: 0, y: -80 }, p2: { x: 0, y: 80 }, hand: 'left' });
+  const oR = rec(() => app.drawElement(cpR, true, false));
+  const oL = rec(() => app.drawElement(cpL, true, false));
+  const arcR = oR.filter((x) => x.op === 'arc')[0];
+  const arcL = oL.filter((x) => x.op === 'arc')[0];
+  check('圆偏振片: 本体画旋向圆弧箭头（右旋顺时针、左旋逆时针）',
+    !!arcR && !!arcL && arcR.ccw === false && arcL.ccw === true,
+    `right=${arcR && arcR.ccw} left=${arcL && arcL.ccw}`);
+
+  const A = app.w2s({ x: -100, y: 0 }), B = app.w2s({ x: 100, y: 0 });
+  const aR = rec(() => app.drawRayHandArrow(A, B, [1, 0, 0, 1], 1));
+  const aL = rec(() => app.drawRayHandArrow(A, B, [1, 0, 0, -1], 1));
+  const aLin = rec(() => app.drawRayHandArrow(A, B, [1, 1, 0, 0], 1));
+  check('旋向箭头: 右旋顺时针、左旋逆时针、线偏振不画',
+    aR.some((x) => x.op === 'arc' && x.ccw === false) &&
+    aL.some((x) => x.op === 'arc' && x.ccw === true) &&
+    !aLin.some((x) => x.op === 'arc'),
+    `r=${aR.filter((x) => x.op === 'arc').length} l=${aL.filter((x) => x.op === 'arc').length}`);
+
+  const schema = app.SCHEMA.circularPolarizer || [];
+  check('圆偏振片: 属性面板含透过旋向/透过率/漏光比',
+    ['hand', 'transmission', 'extinction'].every((k) => schema.some((f) => f.k === k)),
+    schema.map((f) => f.k).join(','));
+
+  byId['circDemoBtn'].onclick();
+  const cp = st.objects.find((o) => o.type === 'circularPolarizer');
+  const det = st.objects.find((o) => o.type === 'detector');
+  check('圆偏振示例: 一键载入起偏→¼波片→圆检偏→探测器，并打开偏振着色',
+    st.objects.length === 5 && !!cp && !!det && cp.hand === 'right' &&
+    st.objects.some((o) => o.type === 'waveplate' && o.retard === 90 && o.fastAxis === 45) &&
+    st.settings.polColor === true,
+    `元件=${st.objects.length} 圆检偏=${cp && cp.hand} 着色=${st.settings.polColor}`);
+
+  const passOps = rec(() => { app.setSelection([det]); app.render(); });
+  const hasCircArrow = (list, ccw) => list.some((x, i) => x.op === 'arc' && x.r === 5.5 && x.ccw === ccw);
+  const hasCyan = passOps.some((x) => x.op === 'stroke' && /0,214,170/.test(x.style));
+  check('圆偏振示例: 同旋向全通（P=1），青绿光线带右旋箭头',
+    Math.abs(detPower() - 1) < 1e-3 && hasCircArrow(passOps, false) && hasCyan,
+    `P=${detPower()} 箭头=${passOps.filter((x) => x.op === 'arc' && x.r === 5.5).length} 青绿=${hasCyan}`);
+
+  cp.hand = 'left';
+  app.pushHistory();
+  const blockOps = rec(() => { app.setSelection([det]); app.render(); });
+  check('圆偏振示例: 切到反旋向即消光（P=0），检偏器前仍为右旋圆偏振',
+    Math.abs(detPower()) < 1e-3 && hasCircArrow(blockOps, false) &&
+    blockOps.some((x) => x.op === 'stroke' && /0,214,170/.test(x.style)),
+    `P=${detPower()} 箭头=${blockOps.filter((x) => x.op === 'arc' && x.r === 5.5).length}`);
+
+  byId['demoBtn'].onclick();
 }
 
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);

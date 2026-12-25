@@ -306,6 +306,11 @@
       { k: 'axis', t: 'num', min: -180, max: 180, step: 1, label: '透光轴(°)', tip: '绕自身法线转：0° = 沿板长（2D 里透过面内偏振），90° = 沿纵深（透过纸面外偏振）。' },
       { k: 'extinction', t: 'num', min: 0, max: 1, step: 0.0001, label: '漏光比', tip: '正交方向的漏光比例，0 = 理想偏振片。' },
     ],
+    circularPolarizer: [
+      { k: 'hand', t: 'select', label: '透过旋向', options: [{ v: 'right', label: '右旋' }, { v: 'left', label: '左旋' }], tip: '只让这一旋向的圆偏振通过（右旋 S3>0、左旋 S3<0）；反旋向按漏光比衰减。线偏振过它恒为一半并变成该旋向的圆偏振。' },
+      { k: 'transmission', t: 'num', min: 0, max: 1, step: 0.01, label: '透过率', tip: '同旋向圆偏振的透过比例，1 = 理想无损。' },
+      { k: 'extinction', t: 'num', min: 0, max: 1, step: 0.0001, label: '漏光比', tip: '反旋向圆偏振相对同旋向的漏光比例，0 = 理想消光。' },
+    ],
     waveplate: [
       { k: 'retard', t: 'num', min: 0, max: 360, step: 1, label: '相位差(°)', tip: '180° = 半波片（线偏振绕快轴翻到镜像方向、圆偏振翻转手性），90° = 四分之一波片（线偏振变圆偏振）。' },
       { k: 'fastAxis', t: 'num', min: -180, max: 180, step: 1, label: '快轴(°)', tip: '0° = 沿板长，90° = 沿纵深。' },
@@ -1708,6 +1713,30 @@
     ctx.restore();
   }
 
+  /* 旋向圆弧箭头：dirSign=+1 右旋（顺时针）、−1 左旋（逆时针）。
+     光源圆偏振标记、圆偏振片本体、光线上的旋向箭头共用同一套画法。 */
+  function drawHandArrow(cx, cy, r, dirSign, color, headLen, alpha) {
+    const hl = headLen || 5;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 1.4;
+    ctx.globalAlpha = alpha !== undefined ? alpha : 0.95;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -Math.PI * 0.75, Math.PI * 0.75, dirSign < 0);
+    ctx.stroke();
+    const ang = dirSign < 0 ? -Math.PI * 0.75 : Math.PI * 0.75;
+    const tip = { x: cx + r * Math.cos(ang), y: cy + r * Math.sin(ang) };
+    const tang = { x: -Math.sin(ang) * dirSign, y: Math.cos(ang) * dirSign };
+    ctx.beginPath();
+    ctx.moveTo(tip.x, tip.y);
+    ctx.lineTo(tip.x - tang.x * hl - tang.y * hl * 0.6, tip.y - tang.y * hl + tang.x * hl * 0.6);
+    ctx.lineTo(tip.x - tang.x * hl + tang.y * hl * 0.6, tip.y - tang.y * hl - tang.x * hl * 0.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
   function drawPolarizer(obj, hl) {
     line(obj.p1, obj.p2, hl || T().teal, 2);
     const g = plateGeom(obj);
@@ -1754,6 +1783,18 @@
     const r = Math.round(obj.retard || 0);
     const kind = r === 180 ? 'λ/2' : r === 90 ? 'λ/4' : 'δ=' + r + '°';
     plateLabel(obj, hl, kind + '  快轴 ' + Math.round(obj.fastAxis || 0) + '°');
+  }
+
+  function drawCircularPolarizer(obj, hl) {
+    const left = obj.hand === 'left';
+    const col = left ? `rgb(${O.POL_LEFT.join(',')})` : `rgb(${O.POL_RIGHT.join(',')})`;
+    line(obj.p1, obj.p2, hl || col, 2);
+    const g = plateGeom(obj);
+    if (!g) return;
+    const mx = (g.P.x + g.Q.x) / 2, my = (g.P.y + g.Q.y) / 2;
+    const nx = -g.uy, ny = g.ux;
+    drawHandArrow(mx + nx * 12, my + ny * 12, 8, left ? -1 : 1, hl || col, 5.2, 0.95);
+    plateLabel(obj, hl, (left ? '左旋' : '右旋') + '圆检偏');
   }
 
   function drawLouver1(obj, hl) {
@@ -1983,6 +2024,9 @@
       case 'waveplate':
         drawWaveplate(obj, hl);
         break;
+      case 'circularPolarizer':
+        drawCircularPolarizer(obj, hl);
+        break;
 
       /* ---------------- 阻挡 ---------------- */
       case 'blocker':
@@ -2207,19 +2251,8 @@
     const O1 = { x: c.x + away.x * 18, y: c.y + away.y * 18 };
 
     if (pc.kind === 'circular') {
-      /* 圆弧箭头：右旋画顺时针、左旋逆时针（俯视光线前进方向） */
-      const r = 9, dirSign = (obj.polHand === 'left') ? -1 : 1;
-      ctx.beginPath();
-      ctx.arc(O1.x, O1.y, r, -Math.PI * 0.75, Math.PI * 0.75, dirSign < 0);
-      ctx.stroke();
-      const ang = dirSign < 0 ? -Math.PI * 0.75 : Math.PI * 0.75;
-      const tip = { x: O1.x + r * Math.cos(ang), y: O1.y + r * Math.sin(ang) };
-      const tang = { x: -Math.sin(ang) * dirSign, y: Math.cos(ang) * dirSign };
-      ctx.beginPath();
-      ctx.moveTo(tip.x, tip.y);
-      ctx.lineTo(tip.x - tang.x * 5.6 - tang.y * 3.4, tip.y - tang.y * 5.6 + tang.x * 3.4);
-      ctx.lineTo(tip.x - tang.x * 5.6 + tang.y * 3.4, tip.y - tang.y * 5.6 - tang.x * 3.4);
-      ctx.closePath(); ctx.fill();
+      /* 圆弧箭头：右旋顺时针、左旋逆时针（俯视光线前进方向） */
+      drawHandArrow(O1.x, O1.y, 9, pc.hand === 'left' ? -1 : 1, col, 5.6, 0.95);
     } else {
       /* 线偏振：面内双箭头 + 面外圆点 */
       const L = 4 + 13 * inPlane;
@@ -2619,6 +2652,21 @@
     };
   }
 
+  /* 圆/椭圆偏振段上的旋向箭头：右旋顺时针 ⟳、左旋逆时针 ⟲。
+     只画在足够长且圆度明显的段中点，并偏到光线一侧，避免高密光束糊成一片。 */
+  function drawRayHandArrow(A, B, S, alpha) {
+    const s0 = (S && S[0]) || 0;
+    if (!(s0 > 1e-9)) return;
+    if (Math.abs(S[3]) / s0 < 0.5) return;
+    const len = Math.hypot(B.x - A.x, B.y - A.y);
+    if (len < 36) return;
+    const c = O.polColorOf(S).rgb;
+    const nx = -(B.y - A.y) / len, ny = (B.x - A.x) / len;
+    const cx = (A.x + B.x) / 2 + nx * 9, cy = (A.y + B.y) / 2 + ny * 9;
+    drawHandArrow(cx, cy, 5.5, S[3] >= 0 ? 1 : -1,
+      `rgb(${c[0]},${c[1]},${c[2]})`, 4.2, Math.max(0.35, Math.min(0.95, alpha)));
+  }
+
   function drawSolidRays() {
     const mode = effectiveColorMode();
     if (mode !== 'default') { drawRaysInLightLayer(mode); return; }
@@ -2644,6 +2692,7 @@
           ctx.moveTo(a2.x, a2.y);
           ctx.lineTo(b2.x, b2.y);
           ctx.stroke();
+          drawRayHandArrow(a2, b2, S, a);
         }
         continue;
       }
@@ -3790,6 +3839,8 @@
     document.getElementById('fileInput').onchange = loadScene;
     document.getElementById('pngBtn').onclick = exportPNG;
     document.getElementById('demoBtn').onclick = loadDemo;
+    const cdBtn = document.getElementById('circDemoBtn');
+    if (cdBtn) cdBtn.onclick = loadCircularDemo;
   }
 
   /* ============================ 自动保存 / 启动恢复 ============================
@@ -3996,6 +4047,38 @@
     setSelection([]); render();
   }
 
+  /* 圆偏振演示：0° 线偏振 → λ/4 波片（快轴 45°）变右旋圆偏振
+     → 右旋圆检偏器全通 → 探测器。选中圆检偏器把「透过旋向」切到左旋，
+     光线立即消光、探测器功率归零，可直接验证左右旋鉴别。 */
+  function loadCircularDemo() {
+    state.objects = [
+      TYPES.singleRay.create({
+        p1: { x: -340, y: 0 }, p2: { x: -270, y: 0 },
+        brightness: 1, wavelength: 550, polarization: 'linear', polAngle: 0,
+      }),
+      TYPES.polarizer.create({
+        p1: { x: -230, y: -90 }, p2: { x: -230, y: 90 }, axis: 0, extinction: 0,
+      }),
+      TYPES.waveplate.create({
+        p1: { x: -100, y: -90 }, p2: { x: -100, y: 90 }, retard: 90, fastAxis: 45,
+      }),
+      TYPES.circularPolarizer.create({
+        p1: { x: 60, y: -90 }, p2: { x: 60, y: 90 }, hand: 'right', transmission: 1, extinction: 0,
+      }),
+      TYPES.detector.create({
+        p1: { x: 210, y: -90 }, p2: { x: 210, y: 90 },
+      }),
+    ];
+    for (const o of state.objects) if (!o.name) o.name = uniqueName(o.type);
+    state.cam = { x: -50, y: 0, scale: 1 };
+    state.settings.polColor = true;
+    state.settings.simulateColors = false;
+    state.hover = null;
+    pushHistory();
+    syncGlobals();
+    setSelection([]); render();
+  }
+
   /* ============================ 调试接口 ============================ */
   // 便于浏览器控制台与自动化测试访问内部状态
   if (typeof window !== 'undefined') {
@@ -4016,6 +4099,7 @@
       effectiveColorMode, rayRelCorrect, toneMapLightLayer, THEMES, lightLayerInfo,
       // 绘制形态（测试用：直接调单个元件的绘制分支）
       drawElement, halfPlaneQuad, rayPts, glassFillOf, gratingDash,
+      drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo,
       // 3D：视图切换与相机
       setView, is3dView, render3d, syncViewTabs, bindViewTabs,
       setCamPreset, sync3dControls, syncPivot3,

@@ -699,8 +699,9 @@
        rgb = fP·红 + fS·蓝，再按 DoP 往中性灰拉：dop=0 → 灰，dop=1 → 纯分光色。
      ±θ 同色是刻意的：+30° 与 −30° 的 p/s 分量大小完全一样（只差符号），
      对「光里有多少沿面内、多少垂直纸面」这件事是同一个状态，所以同一个颜色。
-     圆偏振（|椭圆率|≥30°）的 p/s 均等 → 也是紫，往白提一点与 45° 线偏振区分；
-     精确旋向看光源标记与探测器椭圆率读数。 */
+     圆/椭圆偏振按 |S3|/S0 的占比把色相连续拉向两个新色：
+       S3 > 0（右旋）→ 青绿，S3 < 0（左旋）→ 琥珀金；
+     线偏振的 p/s 分光比规则逐位不变，光线上的旋向箭头再强化左右旋区分。 */
   function hslToRgb(h, s, l) {
     const hh = ((h % 360) + 360) % 360 / 360;
     if (s <= 0) { const v = Math.round(l * 255); return [v, v, v]; }
@@ -719,11 +720,14 @@
   // 偏振着色的两个端点色：P（面内）= 纯红、S（垂直纸面）= 纯蓝
   const POL_RED = [255, 0, 0];
   const POL_BLUE = [0, 0, 255];
+  // 圆偏振换两个与红/蓝明显区分的色相：右旋青绿、左旋琥珀金
+  const POL_RIGHT = [0, 214, 170];
+  const POL_LEFT = [255, 178, 34];
   const POL_GRAY = 168;                 // 非偏振时的中性灰
-  const WHITE_LIFT_CIRC = 0.15;         // 圆偏振往白提一点，与 45° 线偏振区分
 
   function polColorOf(S) {
-    const info = polInfo(S || [0, 0, 0, 0]);
+    const St = S || [0, 0, 0, 0];
+    const info = polInfo(St);
     const dop = Math.min(1, Math.max(0, info.dop));
     const azd = info.az * 180 / Math.PI;              // (−90, 90]
     const ellD = info.ell * 180 / Math.PI;            // ±45 = 纯圆偏振
@@ -731,19 +735,26 @@
     const kind = circular ? 'circular' : dop < 0.02 ? 'unpolarized' : 'linear';
 
     /* s 的功率份额：fS = sin²(方位角)。0 = 全 P（红），1 = 全 S（蓝），0.5 = 红蓝各半（紫）。
-       sin² 对 ±θ 相同，所以 +30° 与 −30° 必然同色。
-       圆偏振的 p/s 均等，直接取 0.5。 */
-    const fS = circular ? 0.5 : Math.pow(Math.sin(info.az), 2);
+       sin² 对 ±θ 相同，所以 +30° 与 −30° 必然同色。 */
+    const fS = Math.pow(Math.sin(info.az), 2);
     const fP = 1 - fS;
 
     /* 分光色 = 红蓝**线性混合**（不是走色相环，所以中间是紫不是绿）。
-       再按 DoP 往中性灰拉：非偏振 → 灰，完全偏振 → 纯分光色。 */
-    let rgb = [0, 1, 2].map((i) => dop * (fP * POL_RED[i] + fS * POL_BLUE[i]) + (1 - dop) * POL_GRAY);
-    if (circular) rgb = rgb.map((v) => v + (255 - v) * WHITE_LIFT_CIRC);
+       圆偏振占比 c = |S3|/S0：c 从 0 到 1 时色相连续过渡到左旋金黄 / 右旋青绿，
+       椭圆偏振自然落在两者之间。最后按 DoP 往中性灰拉：非偏振 → 灰。 */
+    const c = info.s0 > 1e-12 ? Math.min(1, Math.abs(St[3]) / info.s0) : 0;
+    const circCol = St[3] >= 0 ? POL_RIGHT : POL_LEFT;
+    let rgb = [0, 1, 2].map((i) => {
+      const lin = fP * POL_RED[i] + fS * POL_BLUE[i];
+      const mixed = lin * (1 - c) + circCol[i] * c;
+      return dop * mixed + (1 - dop) * POL_GRAY;
+    });
     rgb = rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))));
 
     return {
       rgb, fP, fS, dop, az: azd, ell: ellD, kind,
+      hand: St[3] > 1e-9 ? 'right' : St[3] < -1e-9 ? 'left' : null,
+      circ: c,
     };
   }
 
@@ -779,6 +790,21 @@
   function muRetard(delta) {
     const c = Math.cos(delta), s = Math.sin(delta);
     return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, c, s, 0, 0, -s, c];
+  }
+
+  /* 圆偏振片（理想圆检偏器）：只让 S3 同旋向的分量通过，反向按漏光比漏一点。
+     hand = 'right'(S3>0) / 'left'(S3<0)；a = 同旋向透过率，b = a·extinction 为反旋向漏光。
+       M = ½[[a+b, 0, 0, h(a−b)],
+             [0,    0, 0, 0],
+             [0,    0, 0, 0],
+             [h(a−b), 0, 0, a+b]]
+     只混 S0 与 S3，与局部基转角无关，所以斜入射 / 3D 下同样成立。 */
+  function muCircPolarizer(hand, transmission, extinction) {
+    const a = Math.max(0, Math.min(1, transmission ?? 1));
+    const b = a * Math.max(0, Math.min(1, extinction ?? 0));
+    const h = hand === 'left' ? -1 : 1;
+    const m = (a + b) / 2, d = h * (a - b) / 2;
+    return [m, 0, 0, d, 0, 0, 0, 0, 0, 0, 0, 0, d, 0, 0, m];
   }
 
   // 入射面的 s 方向：d × n（退化成正入射时取参考基的 e2，也就是 2D 的 +z）
@@ -2111,6 +2137,33 @@
     }),
   });
 
+  /* 圆偏振片：与线偏振片不同的独立元件，不需要透光轴方向 ——
+     它的作用只取决于入射 Stokes 的 S3（右旋 − 左旋）。 */
+  reg('circularPolarizer', {
+    cat: 'polar', placement: 'line', icon: '◎', label: '圆偏振片',
+    create: (p = {}) => ({
+      type: 'circularPolarizer',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      hand: p.hand ?? 'right',             // 透过旋向：right / left
+      transmission: p.transmission ?? 1,   // 同旋向透过率
+      extinction: p.extinction ?? 0,       // 反旋向漏光比（相对透过率）
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) {
+        const d = norm(ray.dir);
+        const sp = raySP(ray);
+        const S = ray.S || [sp.s + sp.p, sp.p - sp.s, 0, 0];
+        const mu = muCircPolarizer(this.hand, this.transmission, this.extinction);
+        const out = [0, 0, 0, 0];
+        for (let i = 0; i < 4; i++) {
+          let v = 0;
+          for (let j = 0; j < 4; j++) v += mu[i * 4 + j] * S[j];
+          out[i] = v;
+        }
+        return [makeChild(hit.point, d, ray, undefined, null, out)];
+      },
+    }),
+  });
+
   reg('waveplate', {
     cat: 'polar', placement: 'line', icon: '⇄', label: '波片',
     create: (p = {}) => ({
@@ -2558,7 +2611,7 @@
      棱柱为了避开"局部 2D 法线丢面外分量"的问题，会把 S 摘掉再整体搬回去，
      这样做相当于把这些元件当透明 —— 偏振片的 Mueller 就白算了。
      它们的轴本来就是板面内的方向 cos(a)·t + sin(a)·e3，3D 里同样定义良好。 */
-  const POL3_TYPES = { polarizer: 1, waveplate: 1, detector: 1 };
+  const POL3_TYPES = { polarizer: 1, circularPolarizer: 1, waveplate: 1, detector: 1 };
 
   /* 回转折射体（球面透镜）的 3D 交互。
      折射公式本身是纯向量的（Snell 向量式 + Fresnel），只要给它 3D 法线就能直接算，
@@ -3176,7 +3229,8 @@
        凡是要按元件反查命中记录的地方，先过一遍这个函数。 */
     unwrap3: (o) => (o && o.__src) || o,
     // 偏振层
-    polBasis, polRot, polDirRot, polInfo, polApply, polAngleOf, muDiag, muRetard,
+    polBasis, polRot, polDirRot, polInfo, polApply, polAngleOf, muDiag, muRetard, muCircPolarizer,
+    POL_RED, POL_BLUE, POL_RIGHT, POL_LEFT,
     incidentS, sourceStokes, spOfS, plateAxis, axisOnWave,
     polColorOf, hslToRgb,
     trace3: (scene) => trace(Object.assign({}, scene, { dim3: true })),
