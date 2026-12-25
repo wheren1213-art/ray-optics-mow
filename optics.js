@@ -807,6 +807,39 @@
     return [m, 0, 0, d, 0, 0, 0, 0, 0, 0, 0, 0, d, 0, 0, m];
   }
 
+  /* CLC（胆甾相液晶）反射式圆偏振片：反射带内反射与螺旋同旋向的圆偏振光，
+     且**反射后旋向保持不变**（与普通金属镜相反）。带外基本全透。
+     参数：p 螺距(nm)、nAvg 平均折射率、dn 双折射、turns 螺距数 N=d/p。
+       λc = nAvg·p，Δλ = dn·p，反射带 [λc−Δλ/2, λc+Δλ/2]，
+       R = tanh²(π·N·dn/nAvg)（耦合波理论，带中心反射率）。
+     圆基 Jones 描述：同旋向振幅反射 √R、透射 √(1−R)，反旋向全部透射。
+       同旋向功率 same=(S0+h·S3)/2，反旋向 opp=(S0−h·S3)/2，h=+1(右旋)/−1(左旋)：
+       反射 S=[R·same, 0, 0, h·R·same]（纯同旋向圆，旋向不变）；
+       透射 S=[(1−R)·same+opp, √(1−R)·S1, √(1−R)·S2, h·((1−R)·same−opp)]。 */
+  function clcBand(o) {
+    const p = Math.max(1, o.pitch ?? 350);
+    const nAvg = Math.max(1, o.nAvg ?? 1.6);
+    const dn = Math.max(0, o.dn ?? 0.2);
+    const turns = Math.max(0.1, o.turns ?? 10);
+    const lambdaC = nAvg * p;
+    const band = dn * p;
+    const R = Math.pow(Math.tanh(Math.PI * turns * dn / nAvg), 2);
+    return { lambdaC, band, R, lo: lambdaC - band / 2, hi: lambdaC + band / 2 };
+  }
+
+  function clcStokes(S, hand, inBand, R) {
+    const h = hand === 'left' ? -1 : 1;
+    const s0 = Math.max(0, S[0] || 0);
+    const s3 = Math.max(-s0, Math.min(s0, S[3] || 0));
+    const same = (s0 + h * s3) / 2;
+    const opp = (s0 - h * s3) / 2;
+    const k = inBand ? Math.max(0, Math.min(1, R)) : 0;
+    const refl = [k * same, 0, 0, h * k * same];
+    const t = Math.sqrt(1 - k);
+    const trans = [(1 - k) * same + opp, t * (S[1] || 0), t * (S[2] || 0), h * ((1 - k) * same - opp)];
+    return { refl, trans };
+  }
+
   // 入射面的 s 方向：d × n（退化成正入射时取参考基的 e2，也就是 2D 的 +z）
   function incidentS(d, n) {
     const s = cross3(norm(d), norm(n));
@@ -2164,6 +2197,38 @@
     }),
   });
 
+  reg('clcPolarizer', {
+    cat: 'polar', placement: 'line', icon: '◉', label: 'CLC 圆偏振片',
+    create: (p = {}) => ({
+      type: 'clcPolarizer',
+      p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
+      hand: p.hand ?? 'right',             // 螺旋旋向：right / left
+      pitch: p.pitch ?? 350,               // 螺距 p (nm)
+      nAvg: p.nAvg ?? 1.6,                 // 平均折射率 n̄
+      dn: p.dn ?? 0.2,                     // 双折射 Δn = ne − no
+      turns: p.turns ?? 10,                // 螺距数 N = d/p，决定反射率
+      intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
+      interact(ray, hit) {
+        const d = norm(ray.dir);
+        const sp = raySP(ray);
+        const S = ray.S || [sp.s + sp.p, sp.p - sp.s, 0, 0];
+        const b = clcBand(this);
+        const wl = ray.wavelength ?? 550;
+        const inBand = wl >= b.lo && wl <= b.hi;
+        const { refl, trans } = clcStokes(S, this.hand, inBand, b.R);
+        const kids = [];
+        const n = norm(hit.normal);
+        const c = dot(d, n);
+        if (inBand && refl[0] > 1e-12 && Math.abs(c) > 1e-6) {
+          const rd = sub(d, mul(n, 2 * c));
+          kids.push(makeChild(hit.point, rd, ray, undefined, null, refl));
+        }
+        if (trans[0] > 1e-12) kids.push(makeChild(hit.point, d, ray, undefined, null, trans));
+        return kids;
+      },
+    }),
+  });
+
   reg('waveplate', {
     cat: 'polar', placement: 'line', icon: '⇄', label: '波片',
     create: (p = {}) => ({
@@ -2611,7 +2676,7 @@
      棱柱为了避开"局部 2D 法线丢面外分量"的问题，会把 S 摘掉再整体搬回去，
      这样做相当于把这些元件当透明 —— 偏振片的 Mueller 就白算了。
      它们的轴本来就是板面内的方向 cos(a)·t + sin(a)·e3，3D 里同样定义良好。 */
-  const POL3_TYPES = { polarizer: 1, circularPolarizer: 1, waveplate: 1, detector: 1 };
+  const POL3_TYPES = { polarizer: 1, circularPolarizer: 1, clcPolarizer: 1, waveplate: 1, detector: 1 };
 
   /* 回转折射体（球面透镜）的 3D 交互。
      折射公式本身是纯向量的（Snell 向量式 + Fresnel），只要给它 3D 法线就能直接算，
@@ -3230,6 +3295,7 @@
     unwrap3: (o) => (o && o.__src) || o,
     // 偏振层
     polBasis, polRot, polDirRot, polInfo, polApply, polAngleOf, muDiag, muRetard, muCircPolarizer,
+    clcBand, clcStokes,
     POL_RED, POL_BLUE, POL_RIGHT, POL_LEFT,
     incidentS, sourceStokes, spOfS, plateAxis, axisOnWave,
     polColorOf, hslToRgb,

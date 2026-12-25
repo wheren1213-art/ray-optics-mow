@@ -311,6 +311,13 @@
       { k: 'transmission', t: 'num', min: 0, max: 1, step: 0.01, label: '透过率', tip: '同旋向圆偏振的透过比例，1 = 理想无损。' },
       { k: 'extinction', t: 'num', min: 0, max: 1, step: 0.0001, label: '漏光比', tip: '反旋向圆偏振相对同旋向的漏光比例，0 = 理想消光。' },
     ],
+    clcPolarizer: [
+      { k: 'hand', t: 'select', label: '螺旋旋向', options: [{ v: 'right', label: '右旋' }, { v: 'left', label: '左旋' }], tip: '反射带内反射与螺旋同旋向的圆偏振光，反射后旋向保持不变；另一旋向透过。' },
+      { k: 'pitch', t: 'num', min: 50, max: 3000, step: 1, label: '螺距 p (nm)', tip: '指向矢转满 360° 的距离。中心波长 λc = n̄·p，带宽 Δλ = Δn·p。' },
+      { k: 'nAvg', t: 'num', min: 1, max: 2.5, step: 0.01, label: '平均折射率 n̄', tip: '(ne + no)/2，与螺距一起决定反射带中心波长 λc = n̄·p。' },
+      { k: 'dn', t: 'num', min: 0, max: 0.8, step: 0.01, label: '双折射 Δn', tip: 'ne − no，决定反射带宽度 Δλ = Δn·p。' },
+      { k: 'turns', t: 'num', min: 0.1, max: 60, step: 0.5, label: '螺距数 N', tip: '膜厚与螺距之比 d/p，决定带中心反射率 R = tanh²(π·N·Δn/n̄)。' },
+    ],
     waveplate: [
       { k: 'retard', t: 'num', min: 0, max: 360, step: 1, label: '相位差(°)', tip: '180° = 半波片（线偏振绕快轴翻到镜像方向、圆偏振翻转手性），90° = 四分之一波片（线偏振变圆偏振）。' },
       { k: 'fastAxis', t: 'num', min: -180, max: 180, step: 1, label: '快轴(°)', tip: '0° = 沿板长，90° = 沿纵深。' },
@@ -1797,6 +1804,36 @@
     plateLabel(obj, hl, (left ? '左旋' : '右旋') + '圆检偏');
   }
 
+  function drawCLCPolarizer(obj, hl) {
+    const left = obj.hand === 'left';
+    const col = left ? `rgb(${O.POL_LEFT.join(',')})` : `rgb(${O.POL_RIGHT.join(',')})`;
+    line(obj.p1, obj.p2, hl || col, 2);
+    const g = plateGeom(obj);
+    if (!g) return;
+    const mx = (g.P.x + g.Q.x) / 2, my = (g.P.y + g.Q.y) / 2;
+    const nx = -g.uy, ny = g.ux;
+    // 薄膜双线 + 周期短斜纹，示意沿厚度方向扭转的螺旋结构
+    ctx.save();
+    ctx.strokeStyle = hl || col;
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = 1.2;
+    const off = Math.max(3, Math.min(7, g.L * 0.018));
+    ctx.beginPath();
+    ctx.moveTo(g.P.x + nx * off, g.P.y + ny * off); ctx.lineTo(g.Q.x + nx * off, g.Q.y + ny * off);
+    ctx.moveTo(g.P.x - nx * off, g.P.y - ny * off); ctx.lineTo(g.Q.x - nx * off, g.Q.y - ny * off);
+    const step = Math.max(14, 26 / (state.cam.scale || 1));
+    for (let s = step * 0.5; s < g.L - step * 0.25; s += step) {
+      const px = g.P.x + g.ux * s, py = g.P.y + g.uy * s;
+      ctx.moveTo(px - nx * off - g.ux * 3, py - ny * off - g.uy * 3);
+      ctx.lineTo(px + nx * off + g.ux * 3, py + ny * off + g.uy * 3);
+    }
+    ctx.stroke();
+    ctx.restore();
+    drawHandArrow(mx + nx * (off + 10), my + ny * (off + 10), 8, left ? -1 : 1, hl || col, 5.2, 0.95);
+    const b = O.clcBand(obj);
+    plateLabel(obj, hl, `CLC ${left ? '左旋' : '右旋'} λc=${Math.round(b.lambdaC)} Δλ=${Math.round(b.band)} R=${(b.R * 100).toFixed(1)}%`);
+  }
+
   function drawLouver1(obj, hl) {
     const A = w2s(obj.p1), B = w2s(obj.p2);
     const s = state.cam.scale;
@@ -2026,6 +2063,9 @@
         break;
       case 'circularPolarizer':
         drawCircularPolarizer(obj, hl);
+        break;
+      case 'clcPolarizer':
+        drawCLCPolarizer(obj, hl);
         break;
 
       /* ---------------- 阻挡 ---------------- */
@@ -3841,6 +3881,8 @@
     document.getElementById('demoBtn').onclick = loadDemo;
     const cdBtn = document.getElementById('circDemoBtn');
     if (cdBtn) cdBtn.onclick = loadCircularDemo;
+    const clcBtn = document.getElementById('clcDemoBtn');
+    if (clcBtn) clcBtn.onclick = loadCLCDemo;
   }
 
   /* ============================ 自动保存 / 启动恢复 ============================
@@ -4079,6 +4121,33 @@
     setSelection([]); render();
   }
 
+  /* CLC 反射示例：右旋圆偏振光斜入射右旋 CLC（λc=560 nm，带 525–595 nm），
+     带内同旋向光几乎全反射且保持右旋（青绿 + ⟳）；把 CLC「螺旋旋向」切到左旋，
+     或把光源波长调到带外（如 700 nm），反射即消失、光全部透射。 */
+  function loadCLCDemo() {
+    state.objects = [
+      TYPES.singleRay.create({
+        p1: { x: -320, y: -160 }, p2: { x: -240, y: -120 },
+        brightness: 1, wavelength: 550, polarization: 'circular', polHand: 'right',
+      }),
+      TYPES.clcPolarizer.create({
+        p1: { x: 0, y: -120 }, p2: { x: 0, y: 120 },
+        hand: 'right', pitch: 350, nAvg: 1.6, dn: 0.2, turns: 10,
+      }),
+      TYPES.detector.create({
+        p1: { x: -160, y: 20 }, p2: { x: -160, y: 140 },
+      }),
+    ];
+    for (const o of state.objects) if (!o.name) o.name = uniqueName(o.type);
+    state.cam = { x: -100, y: 0, scale: 1 };
+    state.settings.polColor = true;
+    state.settings.simulateColors = false;
+    state.hover = null;
+    pushHistory();
+    syncGlobals();
+    setSelection([]); render();
+  }
+
   /* ============================ 调试接口 ============================ */
   // 便于浏览器控制台与自动化测试访问内部状态
   if (typeof window !== 'undefined') {
@@ -4099,7 +4168,7 @@
       effectiveColorMode, rayRelCorrect, toneMapLightLayer, THEMES, lightLayerInfo,
       // 绘制形态（测试用：直接调单个元件的绘制分支）
       drawElement, halfPlaneQuad, rayPts, glassFillOf, gratingDash,
-      drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo,
+      drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo, loadCLCDemo,
       // 3D：视图切换与相机
       setView, is3dView, render3d, syncViewTabs, bindViewTabs,
       setCamPreset, sync3dControls, syncPivot3,

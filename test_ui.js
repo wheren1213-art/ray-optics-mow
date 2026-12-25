@@ -129,7 +129,7 @@ const byId = {};
 for (const id of ['hint', 'stat', 'props', 'tools', 'rayDensity', 'rdv', 'simColors', 'defWave', 'dwv',
   'cutoff', 'cov', 'covNote', 'budgetNote', 'showGrid', 'clearBtn', 'undoBtn', 'redoBtn', 'copyBtn', 'resetView',
   'alignLeft', 'alignHCenter', 'alignRight', 'alignTop', 'alignVCenter', 'alignBottom',
-  'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn', 'circDemoBtn',
+  'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn', 'circDemoBtn', 'clcDemoBtn',
   'restoreBar', 'restoreNote', 'restoreYes', 'restoreNo',
   'viewMode', 'obsBox', 'obsX', 'obsY', 'obsR', 'emit3d', 'emit3dRow',
   'themeSel', 'correctBrightness', 'colorMode', 'colorModeRow', 'polColor', 'polLegendRow']) {
@@ -2468,7 +2468,7 @@ function panelButton(text) {
   {
     const T = app.TYPES;
     const names = Object.keys(T);
-    check('偏振: 元件总数 = 36（原 33 + 偏振片 + 波片 + 圆偏振片）', names.length === 36, String(names.length));
+    check('偏振: 元件总数 = 37（原 33 + 偏振片 + 波片 + 圆偏振片 + CLC 圆偏振片）', names.length === 37, String(names.length));
     check('偏振: 新类型都带 UI 元数据（cat/placement/icon/label）',
       ['polarizer', 'waveplate', 'circularPolarizer'].every((t) => T[t].cat && T[t].placement && T[t].icon && T[t].label),
       ['polarizer', 'waveplate', 'circularPolarizer'].map((t) => T[t].cat + '/' + T[t].placement).join(' '));
@@ -2733,6 +2733,51 @@ function panelButton(text) {
     Math.abs(detPower()) < 1e-3 && hasCircArrow(blockOps, false) &&
     blockOps.some((x) => x.op === 'stroke' && /0,214,170/.test(x.style)),
     `P=${detPower()} 箭头=${blockOps.filter((x) => x.op === 'arc' && x.r === 5.5).length}`);
+
+  /* ---- CLC 圆偏振片：绘制、属性面板、反射示例 ---- */
+  const clcR = app.TYPES.clcPolarizer.create({ p1: { x: 0, y: -80 }, p2: { x: 0, y: 80 }, hand: 'right' });
+  const clcL = app.TYPES.clcPolarizer.create({ p1: { x: 0, y: -80 }, p2: { x: 0, y: 80 }, hand: 'left' });
+  const cOpsR = rec(() => app.drawElement(clcR, true, false));
+  const cOpsL = rec(() => app.drawElement(clcL, true, false));
+  const cArcR = cOpsR.filter((x) => x.op === 'arc')[0];
+  const cArcL = cOpsL.filter((x) => x.op === 'arc')[0];
+  check('CLC 元件: 本体画旋向箭头（右旋顺时针、左旋逆时针）',
+    !!cArcR && !!cArcL && cArcR.ccw === false && cArcL.ccw === true,
+    `right=${cArcR && cArcR.ccw} left=${cArcL && cArcL.ccw}`);
+
+  const clcSchema = app.SCHEMA.clcPolarizer || [];
+  check('CLC 元件: 属性面板含旋向/螺距/折射率/双折射/螺距数',
+    ['hand', 'pitch', 'nAvg', 'dn', 'turns'].every((k) => clcSchema.some((f) => f.k === k)),
+    clcSchema.map((f) => f.k).join(','));
+
+  byId['clcDemoBtn'].onclick();
+  const clc = st.objects.find((o) => o.type === 'clcPolarizer');
+  const clcDet = st.objects.find((o) => o.type === 'detector');
+  check('CLC 示例: 一键载入右旋光源→右旋 CLC→反射探测器',
+    st.objects.length === 3 && !!clc && !!clcDet && clc.hand === 'right' &&
+    st.settings.polColor === true,
+    `元件=${st.objects.length} 旋向=${clc && clc.hand}`);
+
+  app.setSelection([clcDet]);
+  app.render();
+  check('CLC 示例: 带内同旋向光几乎全反射（P≈1），仍为右旋青绿',
+    detPower() > 0.99 && detPower() <= 1.001,
+    `P=${detPower()}`);
+
+  clc.hand = 'left';
+  app.pushHistory();
+  app.render();
+  check('CLC 示例: 切到反旋向螺旋即无反射（P=0）',
+    Math.abs(detPower()) < 1e-3,
+    `P=${detPower()}`);
+
+  clc.hand = 'right';
+  st.settings.defaultWavelength = 700;
+  app.syncGlobals();
+  app.render();
+  check('CLC 示例: 波长移到反射带外即全透无反射（P=0）',
+    Math.abs(detPower()) < 1e-3,
+    `P=${detPower()}`);
 
   byId['demoBtn'].onclick();
 }

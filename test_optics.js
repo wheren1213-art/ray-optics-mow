@@ -1669,6 +1669,79 @@ const dist = O.vec.dist;
       `同旋向 ${passage.brightness.toFixed(4)} · 反旋向 ${blocked.brightness.toFixed(4)}`);
   }
 
+  // ---- 30.11 CLC 圆偏振片：带内同旋向反射且保持旋向、反旋向透射、带外全透 ----
+  {
+    const CLC = (o) => O.TYPES.clcPolarizer.create(Object.assign(
+      { p1: { x: 60, y: -100 }, p2: { x: 60, y: 100 } }, o));
+    const src = (opt) => O.TYPES.singleRay.create(Object.assign(
+      { p1: { x: -200, y: 0 }, p2: { x: -150, y: 0 }, brightness: 1, wavelength: 550,
+        polarization: 'circular', polHand: 'right' }, opt));
+    // 按末段方向分离反射（dir<0）与透射（dir>0）终端光线
+    const ends = (objs, opt, dim3) => {
+      const r = O.trace({ objects: [...objs, src(opt)],
+        settings: { cutoff: 1e-14, maxRays: 200, defaultWavelength: 550, simulateColors: true }, dim3: !!dim3 });
+      return r.rays.filter((q) => q.escaped).map((q) => {
+        const p = q.points, a = p[p.length - 2], b = p[p.length - 1];
+        return { b: q.brightness, dir: b.x - a.x, S: q.S };
+      });
+    };
+    const b = O.clcBand(CLC({}));
+    check('CLC 参数: λc=n̄p、Δλ=Δn·p、R=tanh²(πNΔn/n̄)',
+      approx(b.lambdaC, 560, 1e-9) && approx(b.band, 70, 1e-9) &&
+      approx(b.R, Math.pow(Math.tanh(Math.PI * 10 * 0.2 / 1.6), 2), 1e-12),
+      `λc=${b.lambdaC} Δλ=${b.band} R=${b.R}`);
+
+    const rr = ends([CLC({ hand: 'right' })], { polHand: 'right' });
+    const refl = rr.find((q) => q.dir < 0), trans = rr.find((q) => q.dir > 0);
+    check('CLC 带内同旋向: 反射光保持右旋（S3>0）且功率≈R，透射≈1−R',
+      !!refl && !!trans && approx(refl.b, b.R, 1e-9) &&
+      approx(refl.S[3] / refl.S[0], 1, 1e-9) && approx(trans.b, 1 - b.R, 1e-9) &&
+      approx(trans.S[3] / trans.S[0], 1, 1e-9),
+      `反射=${refl && refl.b.toFixed(6)} S3/S0=${refl && (refl.S[3] / refl.S[0]).toFixed(4)} 透射=${trans && trans.b.toFixed(6)}`);
+
+    const rl = ends([CLC({ hand: 'right' })], { polHand: 'left' });
+    check('CLC 带内反旋向: 全部透射且保持左旋，无反射支路',
+      rl.length === 1 && rl[0].dir > 0 && approx(rl[0].b, 1, 1e-9) &&
+      approx(rl[0].S[3] / rl[0].S[0], -1, 1e-9),
+      `终端数=${rl.length} b=${rl[0] && rl[0].b.toFixed(4)}`);
+
+    const out = ends([CLC({ hand: 'right' })], { wavelength: 700 });
+    check('CLC 带外: 同旋向圆偏振全透无反射',
+      out.length === 1 && out[0].dir > 0 && approx(out[0].b, 1, 1e-9),
+      `终端数=${out.length} b=${out[0] && out[0].b.toFixed(4)}`);
+
+    const ll = ends([CLC({ hand: 'left' })], { polHand: 'left' });
+    const lr = ll.find((q) => q.dir < 0);
+    check('CLC 左旋螺旋: 反射左旋光且保持 S3<0',
+      !!lr && approx(lr.b, b.R, 1e-9) && approx(lr.S[3] / lr.S[0], -1, 1e-9),
+      `反射=${lr && lr.b.toFixed(6)} S3/S0=${lr && (lr.S[3] / lr.S[0]).toFixed(4)}`);
+
+    const mir = ends([O.TYPES.mirror.create({ p1: { x: 60, y: -100 }, p2: { x: 60, y: 100 } })], { polHand: 'right' });
+    const mRef = mir.find((q) => q.dir < 0);
+    check('CLC 反射保持旋向 vs 金属镜反射翻转旋向',
+      !!mRef && approx(mRef.S[3] / mRef.S[0], -1, 1e-9) &&
+      refl.S[3] > 0 && mRef.S[3] < 0,
+      `CLC S3=${refl.S[3].toFixed(4)} 镜 S3=${mRef && mRef.S[3].toFixed(4)}`);
+
+    const thin = O.clcBand(CLC({ turns: 2 })).R, thick = O.clcBand(CLC({ turns: 10 })).R;
+    check('CLC 反射率随螺距数 tanh² 饱和',
+      thin > 0.4 && thin < 0.5 && thick > 0.99 && thick < 1,
+      `N=2 R=${thin.toFixed(4)} N=10 R=${thick.toFixed(6)}`);
+
+    const lin = O.clcStokes([1, 1, 0, 0], 'right', true, b.R);
+    check('CLC 线偏振入射: 反射同旋向圆 + 透射部分偏振，总功率守恒',
+      approx(lin.refl[0] + lin.trans[0], 1, 1e-9) &&
+      approx(lin.refl[3] / lin.refl[0], 1, 1e-12) &&
+      Math.hypot(lin.trans[1], lin.trans[2], lin.trans[3]) <= lin.trans[0] + 1e-9,
+      `R=${lin.refl[0].toFixed(4)} T=${lin.trans[0].toFixed(4)}`);
+
+    const d3 = ends([CLC({ hand: 'right' })], { polHand: 'right' }, true);
+    const d3r = d3.find((q) => q.dir < 0);
+    check('CLC 3D: 反射同样保持右旋（S3>0）',
+      !!d3r && approx(d3r.S[3] / d3r.S[0], 1, 1e-9),
+      `S3/S0=${d3r && (d3r.S[3] / d3r.S[0]).toFixed(4)}`);
+  }
+
   // ---- 30.8 金属镜：p 分量必须反号（几何镜像），否则 45° 线偏振不会翻到 −45° ----
   {
     const m = O.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } });
