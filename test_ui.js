@@ -132,7 +132,8 @@ for (const id of ['hint', 'stat', 'props', 'rayPanel', 'tools', 'rayDensity', 'r
   'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn', 'circDemoBtn', 'clcDemoBtn',
   'restoreBar', 'restoreNote', 'restoreYes', 'restoreNo',
   'viewMode', 'obsBox', 'obsX', 'obsY', 'obsR', 'emit3d', 'emit3dRow',
-  'themeSel', 'correctBrightness', 'colorMode', 'colorModeRow', 'polColor', 'polLegendRow']) {
+  'themeSel', 'correctBrightness', 'colorMode', 'colorModeRow', 'polColor', 'polLegendRow',
+  'polRealistic', 'polRealNote']) {
   byId[id] = new MockEl('div');
 }
 byId['canvas'] = canvas;
@@ -2933,6 +2934,60 @@ function panelButton(text) {
   V.onUp();
 
   app.setView('2d');
+  byId['demoBtn'].onclick();
+}
+
+/* 27. 现实增强：偏振显示区开关 + 平面镜属性里显示金属 n/k 与说明 */
+{
+  resetScene([
+    app.TYPES.mirror.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } }),
+    app.TYPES.singleRay.create({ p1: { x: -200, y: 0 }, p2: { x: -150, y: 0 }, brightness: 1, wavelength: 550, polarization: 'circular', polHand: 'right' }),
+  ]);
+  const m0 = st.objects[0];
+  check('现实增强: 平面镜默认带金属 n/k（0.96 / 6.69）',
+    Math.abs(m0.metalN - 0.96) < 1e-9 && Math.abs(m0.metalK - 6.69) < 1e-9,
+    `${m0.metalN}/${m0.metalK}`);
+  check('现实增强: 默认关闭', st.settings.polRealistic === false);
+  app.setSelection([m0]); app.renderProps();
+  const labels0 = walkLabels(byId['props']);
+  check('现实增强: 关闭时平面镜属性不显示金属 n/k',
+    labels0.indexOf('金属 n') < 0 && labels0.indexOf('金属 k') < 0, labels0.join('|'));
+
+  const cb = byId['polRealistic'];
+  cb.checked = true;
+  cb.onchange({ target: { checked: true } });
+  check('现实增强: 勾选后写入设置并显示开关说明',
+    st.settings.polRealistic === true && byId['polRealNote'].style.display !== 'none'
+    && /现实增强已开启/.test(byId['polRealNote'].textContent),
+    `setting=${st.settings.polRealistic} display=${byId['polRealNote'].style.display}`);
+  app.renderProps();
+  const labels1 = walkLabels(byId['props']);
+  check('现实增强: 勾选后平面镜属性出现金属 n / 金属 k',
+    labels1.indexOf('金属 n') >= 0 && labels1.indexOf('金属 k') >= 0, labels1.join('|'));
+  const hints = byId['props'].children.filter((c) => c.className === 'hint').map((c) => c.textContent).join(' ');
+  check('现实增强: 平面镜属性说明写明复折射率、随角度变化与椭圆化',
+    /复折射率/.test(hints) && /0\.96 \+ 6\.69i/.test(hints) && /椭圆/.test(hints) && /随入射角变化/.test(hints),
+    hints);
+
+  // 介质镜不受此开关影响：不显示金属 n/k，也没有金属镜说明
+  m0.refIndex = 1.5;
+  app.renderProps();
+  const labelsD = walkLabels(byId['props']);
+  const hintsD = byId['props'].children.filter((c) => c.className === 'hint').map((c) => c.textContent).join(' ');
+  check('现实增强: 介质镜（refIndex>1）不显示金属 n/k 与金属镜说明',
+    labelsD.indexOf('金属 n') < 0 && !/现实增强已开启/.test(hintsD), labelsD.join('|'));
+  m0.refIndex = 0;
+
+  cb.checked = false;
+  cb.onchange({ target: { checked: false } });
+  app.renderProps();
+  const labels2 = walkLabels(byId['props']);
+  check('现实增强: 取消勾选后金属 n/k 字段隐藏、说明收起',
+    st.settings.polRealistic === false && labels2.indexOf('金属 n') < 0
+    && byId['polRealNote'].style.display === 'none',
+    `setting=${st.settings.polRealistic} labels=${labels2.join('|')}`);
+
+  resetScene([]);
   byId['demoBtn'].onclick();
 }
 

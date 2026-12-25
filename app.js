@@ -25,6 +25,10 @@
          非偏振光去稀释成中性灰。用来「看见」偏振在元件之间怎么被改变。
          与「按波长着色」互斥（颜色只能有一套语义），开一个自动关另一个。 */
       polColor: false,
+      /* 现实增强：开启后金属平面镜（refIndex=0）不再按理想导体（rs=1、rp=−1）处理，
+         改用复折射率 N = n + i k 的菲涅耳反射系数 —— rs、rp 随入射角变化且带相位差，
+         斜入射时 s/p 分量不再等幅，圆偏振反射后会变成椭圆；关闭时保持理想镜行为。 */
+      polRealistic: false,
       // 正确亮度：颜色累加走浮点光层（加法混合 + 色调映射），而不是逐条 alpha 叠加。
       // 关闭时 colorMode 恒为 'default'，用 8 位画布叠加。
       correctBrightness: false,
@@ -250,7 +254,11 @@
     beam: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)', colorOnly: true }, { k: 'emisAngle', t: 'num', min: 0, max: 180, step: 1, label: '发散角(°)', colorOnly: false }, { k: 'lambert', t: 'bool', label: 'Lambert 余弦' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
     idealLens: [{ k: 'focalLength', t: 'num', min: -500, max: 500, step: 1, label: '焦距 f' }],
     idealMirror: [{ k: 'focalLength', t: 'num', min: -500, max: 500, step: 1, label: '焦距 f' }],
-    mirror: [{ k: 'refIndex', t: 'num', min: 0, max: 4, step: 0.01, label: '介质折射率', tip: '0 = 金属镜（rs = rp，偏振态原样保持，反射率 100%）；填 1.5 之类则按裸介质表面的菲涅耳反射算，布儒斯特角上 s/p 会分开、p 分量被灭掉。' }],
+    mirror: [
+      { k: 'refIndex', t: 'num', min: 0, max: 4, step: 0.01, label: '介质折射率', tip: '0 = 金属镜（关闭「现实增强」时按理想导体 rs=1、rp=−1；开启后按下面金属 n/k 的复折射率算菲涅耳）；填 1.5 之类则按裸介质表面的菲涅耳反射算，布儒斯特角上 s/p 会分开、p 分量被灭掉。' },
+      { k: 'metalN', t: 'num', min: 0.01, max: 5, step: 0.01, label: '金属 n', realisticOnly: true, metalOnly: true, tip: '现实增强用的金属复折射率实部 n（N = n + ik）。默认 0.96 ≈ 铝在 550 nm 附近。' },
+      { k: 'metalK', t: 'num', min: 0, max: 20, step: 0.01, label: '金属 k', realisticOnly: true, metalOnly: true, tip: '现实增强用的金属复折射率虚部 k（消光系数，N = n + ik）。默认 6.69 ≈ 铝在 550 nm 附近；k 越大反射率越高、越接近理想镜。' },
+    ],
     // 圆弧镜 / 抛物面镜的曲率由第三点 p3 决定，没有独立参数
     arcMirror: [],
     parabolicMirror: [],
@@ -3339,6 +3347,7 @@
       state.settings.cutoff, state.settings.simulateColors,
       state.settings.defaultWavelength, state.settings.maxDepth,
       state.settings.emit3d, state.settings.maxRays,
+      state.settings.polRealistic,
     ]);
     if (trace3Key !== key || !trace3Res) {
       trace3Res = O.trace3({ objects: state.objects, settings: state.settings, scope: state.scope });
@@ -3877,6 +3886,8 @@
     const fields = SCHEMA[o.type] || [];
     const visible = fields.filter(f =>
       !(f.csvOnly && !o.customBrightness) &&
+      !(f.realisticOnly && !state.settings.polRealistic) &&
+      !(f.metalOnly && ((o.refIndex || 0) > 1)) &&
       f.t !== 'readonly');
     if (visible.length) {
       const g = document.createElement('div'); g.className = 'pgroup'; g.textContent = '光学参数'; panel.appendChild(g);
@@ -4020,6 +4031,15 @@
       note.className = 'hint';
       note.style.marginTop = '6px';
       note.textContent = `焦距 f = ${fr.f.toFixed(1)} px，拱高 ${fr.h.toFixed(1)} px（焦点 ${F.x.toFixed(0)}, ${F.y.toFixed(0)}）`;
+      panel.appendChild(note);
+    } else if (o.type === 'mirror' && state.settings.polRealistic && ((o.refIndex || 0) <= 1)) {
+      const mn = o.metalN != null ? o.metalN : 0.96, mk = o.metalK != null ? o.metalK : 6.69;
+      const note = document.createElement('div');
+      note.className = 'hint';
+      note.style.marginTop = '6px';
+      note.textContent = `现实增强已开启：金属镜按复折射率 N = ${fmtNum(mn)} + ${fmtNum(mk)}i 的菲涅耳反射计算，`
+        + 'rs、rp 随入射角变化且带相位差 —— 斜入射时 s/p 分量不再等幅，圆偏振反射后会变成椭圆；'
+        + '取消勾选则回到理想金属镜（rs=1、rp=−1，手性必翻）。';
       panel.appendChild(note);
     }
 
@@ -4209,6 +4229,15 @@
     if (sc) sc.checked = !!state.settings.simulateColors;
     const pc = document.getElementById('polColor');
     if (pc) pc.checked = !!state.settings.polColor;
+    const pr = document.getElementById('polRealistic');
+    if (pr) pr.checked = !!state.settings.polRealistic;
+    const prn = document.getElementById('polRealNote');
+    if (prn) {
+      prn.style.display = state.settings.polRealistic ? '' : 'none';
+      prn.textContent = state.settings.polRealistic
+        ? '现实增强已开启：金属平面镜按真实金属 n+ik 的菲涅耳反射计算，斜入射时 s/p 分量随角度变化，圆偏振反射会变椭圆。'
+        : '';
+    }
     const lg = document.getElementById('polLegendRow');
     if (lg) lg.style.display = state.settings.polColor ? '' : 'none';
   }
@@ -4229,6 +4258,14 @@
       s.polColor = e.target.checked;
       if (s.polColor) s.simulateColors = false;
       syncColorControls(); render();
+    };
+    const prEl = document.getElementById('polRealistic');
+    if (prEl) prEl.onchange = e => {
+      s.polRealistic = !!e.target.checked;
+      trace3Res = null;                 // 3D 追踪缓存里带着旧反射系数，必须作废
+      syncColorControls();
+      renderProps();                    // 平面镜属性里的金属 n/k 与说明随开关显隐
+      render();
     };
     document.getElementById('defWave').oninput = e => { s.defaultWavelength = parseFloat(e.target.value); document.getElementById('dwv').textContent = s.defaultWavelength; render(); };
     // 截断用对数刻度，量纲是「相对出射亮度的比例」（与密度无关），所以每一格都有意义

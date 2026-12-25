@@ -1779,6 +1779,24 @@ const dist = O.vec.dist;
       < (Math.abs(d30.sp.s - d30.sp.p) / d30.k.brightness)
       && (Math.abs(d30.sp.s - d30.sp.p) / d30.k.brightness) < 1,
       [10, 30, brew].map((a) => { const q = at(a); return (Math.abs(q.sp.s - q.sp.p) / q.k.brightness).toFixed(3); }).join(' < '));
+
+    // 圆偏振：法线入射必须和金属镜一样翻手性；斜入射时 s/p 相位差使反射变椭圆
+    const circAt = (ang) => {
+      const th = ang * Math.PI / 180;
+      const ray = {
+        origin: { x: -100 * Math.cos(th), y: -100 * Math.sin(th) },
+        dir: { x: Math.cos(th), y: Math.sin(th) },
+        wavelength: 550, brightness: 1, bs: .5, bp: .5, S: [1, 0, 0, 1], depth: 0,
+      };
+      const k = md.interact(ray, md.intersect(ray.origin, ray.dir))[0];
+      return { b: k.brightness, s3: k.S[3] / k.S[0], ell: deg(O.polInfo(k.S).ell) };
+    };
+    const c0 = circAt(0), c45 = circAt(45), c60 = circAt(60);
+    check('反射镜: 介质镜法线入射把右旋圆偏振翻成左旋（S3/S0 = −1）',
+      approx(c0.s3, -1, 1e-9) && approx(c0.b, 0.04, 1e-9), `S3/S0=${c0.s3.toFixed(4)} R=${c0.b.toFixed(4)}`);
+    check('反射镜: 介质镜斜入射圆偏振变椭圆（45° S3/S0≈−0.556、60°≈+0.200）',
+      approx(c45.s3, -0.5556, 2e-3) && approx(c60.s3, 0.2, 2e-3),
+      `45° S3/S0=${c45.s3.toFixed(4)} · 60° S3/S0=${c60.s3.toFixed(4)}`);
   }
 
   // ---- 30.10 折射：布儒斯特角透射光纯净、全内反射不丢功率 ----
@@ -1892,6 +1910,85 @@ const dist = O.vec.dist;
       b.n === 1 && a.n === 1, `2D ${a.n}/${a.raw} · 3D ${b.n}/${b.raw}`);
     check('偏振 3D: 探测器读数与 2D 一致（自然光过一片偏振片 = 0.5）',
       approx(a.P, 0.5, 1e-6) && approx(b.P, 0.5, 1e-6), `2D ${a.P.toFixed(4)} · 3D ${b.P.toFixed(4)}`);
+  }
+
+  // ---- 30.16 现实增强：金属平面镜按复折射率 n+ik 的菲涅耳反射（随入射角变化） ----
+  {
+    const mk = (opt) => O.TYPES.mirror.create(Object.assign({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 } }, opt));
+    const hitAt = (m, ang, realistic, S) => {
+      const th = ang * Math.PI / 180;
+      const ray = {
+        origin: { x: -100 * Math.cos(th), y: -100 * Math.sin(th) },
+        dir: { x: Math.cos(th), y: Math.sin(th) },
+        wavelength: 550, brightness: 1, bs: .5, bp: .5, S: S || [1, 0, 0, 1], depth: 0,
+      };
+      const h = m.intersect(ray.origin, ray.dir);
+      return m.interact(ray, h, { settings: { polRealistic: !!realistic } })[0];
+    };
+    const off45 = hitAt(mk({}), 45, false);
+    check('现实增强关闭: 金属镜保持理想镜（45° 仍纯圆、S3/S0=−1、亮度 1）',
+      approx(off45.S[3] / off45.S[0], -1, 1e-12) && approx(off45.brightness, 1, 1e-12),
+      `S3/S0=${(off45.S[3] / off45.S[0]).toFixed(4)} b=${off45.brightness.toFixed(4)}`);
+
+    const on0 = hitAt(mk({}), 0, true);
+    const on45 = hitAt(mk({}), 45, true);
+    const on75 = hitAt(mk({}), 75, true);
+    check('现实增强开启: 法线入射仍翻手性，并按金属复折射率衰减到 ~92%',
+      approx(on0.S[3] / on0.S[0], -1, 1e-9) && on0.brightness > 0.90 && on0.brightness < 0.95,
+      `S3/S0=${(on0.S[3] / on0.S[0]).toFixed(4)} R=${on0.brightness.toFixed(4)}`);
+    check('现实增强开启: 斜入射圆偏振变椭圆，手性翻转程度随角度变化',
+      Math.abs(on45.S[3] / on45.S[0]) < 0.995 && Math.abs(on75.S[3] / on75.S[0]) < 0.7
+      && Math.abs(on75.S[3] / on75.S[0]) > 0.3 && on75.brightness < on45.brightness
+      && on45.brightness < on0.brightness,
+      `45° |S3|/S0=${Math.abs(on45.S[3] / on45.S[0]).toFixed(4)} · 75° |S3|/S0=${Math.abs(on75.S[3] / on75.S[0]).toFixed(4)}`);
+
+    // 改 n、k 会改变反射结果（不是写死的常数）
+    const on75b = hitAt(mk({ metalN: 0.2, metalK: 3.0 }), 75, true);
+    check('现实增强开启: 金属 n/k 可调并改变反射偏振与亮度',
+      Math.abs(on75b.S[3] / on75b.S[0] - on75.S[3] / on75.S[0]) > 1e-3
+      && Math.abs(on75b.brightness - on75.brightness) > 1e-3,
+      `Al b=${on75.brightness.toFixed(4)} · Ag-like b=${on75b.brightness.toFixed(4)}`);
+
+    // trace 路径同样吃到开关（settings 必须传到 interact）
+    const shoot = (realistic, dim3) => {
+      const th = 75 * Math.PI / 180;
+      const s = O.TYPES.singleRay.create({
+        p1: { x: -200 * Math.cos(th), y: -200 * Math.sin(th) },
+        p2: { x: -150 * Math.cos(th), y: -150 * Math.sin(th) },
+        brightness: 1, wavelength: 550, polarization: 'circular', polHand: 'right',
+      });
+      const r = O.trace({ objects: [s, mk({})], settings: { rayDensity: 0.05, maxRays: 200, cutoff: 1e-6, polRealistic: realistic }, dim3: !!dim3 });
+      const q = r.rays[0];
+      return q ? { s3: q.S[3] / q.S[0], b: q.brightness } : null;
+    };
+    const tOff = shoot(false), tOn = shoot(true);
+    check('现实增强: 完整 trace 路径按开关切换理想镜 / 金属菲涅耳',
+      !!tOff && !!tOn && approx(tOff.s3, -1, 1e-9) && Math.abs(tOn.s3) < 0.7
+      && Math.abs(tOn.b - tOff.b) > 0.05,
+      `off ${tOff && tOff.s3.toFixed(3)} · on ${tOn && tOn.s3.toFixed(3)} b=${tOn && tOn.b.toFixed(3)}`);
+    // 3D 下反射镜不能走棱柱路径（会把 S 摘掉），理想镜也要翻手性、现实增强也要生效
+    const t3Off = shoot(false, true), t3On = shoot(true, true);
+    check('现实增强 3D: 金属镜反射翻手性，开启后斜入射同样椭圆化',
+      !!t3Off && !!t3On && approx(t3Off.s3, -1, 1e-9) && approx(t3On.s3, tOn.s3, 1e-9)
+      && approx(t3On.b, tOn.b, 1e-9),
+      `3D off ${t3Off && t3Off.s3.toFixed(3)} · on ${t3On && t3On.s3.toFixed(3)} b=${t3On && t3On.b.toFixed(3)}`);
+  }
+
+  // ---- 30.17 分束镜反射：和金属镜一样翻手性，透射保持原偏振 ----
+  {
+    const bs = O.TYPES.beamSplitter.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, transRatio: 0.5 });
+    const ray = {
+      origin: { x: -100, y: 0 }, dir: { x: 1, y: 0 }, wavelength: 550, brightness: 1, bs: .5, bp: .5,
+      S: [1, 0, 0, 1], depth: 0,
+    };
+    const kids = bs.interact(ray, bs.intersect(ray.origin, ray.dir), {});
+    const refl = kids.find((k) => k.dir.x < 0), trans = kids.find((k) => k.dir.x > 0);
+    check('分束镜: 反射支翻手性（S3/S0=−1）且亮度 = R',
+      !!refl && approx(refl.S[3] / refl.S[0], -1, 1e-9) && approx(refl.brightness, 0.5, 1e-9),
+      refl ? `S3/S0=${(refl.S[3] / refl.S[0]).toFixed(4)} b=${refl.brightness.toFixed(4)}` : '无反射支');
+    check('分束镜: 透射支保持右旋（S3/S0=+1）且亮度 = T',
+      !!trans && approx(trans.S[3] / trans.S[0], 1, 1e-9) && approx(trans.brightness, 0.5, 1e-9),
+      trans ? `S3/S0=${(trans.S[3] / trans.S[0]).toFixed(4)} b=${trans.brightness.toFixed(4)}` : '无透射支');
   }
 
   // ==================== 31. 偏振着色（Stokes → 颜色） ====================

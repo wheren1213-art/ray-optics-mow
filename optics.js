@@ -786,6 +786,43 @@
     return [m, d, 0, 0, d, m, 0, 0, 0, 0, x, 0, 0, 0, 0, x];
   }
 
+  /* 复数版：对角 Jones diag(a,b) 允许复振幅（金属镜的 rs、rp 带相位差）。
+     a、b 用 { re, im } 表示；a·b* 的实部/虚部给出 S2/S3 的旋转：
+       S2' = Re(a b*) S2 − Im(a b*) S3
+       S3' = Im(a b*) S2 + Re(a b*) S3
+     实数时退化成 muDiag，逐位一致。 */
+  function muDiagC(a, b) {
+    const A = a.re * a.re + a.im * a.im;
+    const B = b.re * b.re + b.im * b.im;
+    const m = (A + B) / 2, d = (A - B) / 2;
+    const ar = a.re * b.re + a.im * b.im;      // Re(a b*)
+    const ai = a.im * b.re - a.re * b.im;      // Im(a b*)
+    return [m, d, 0, 0, d, m, 0, 0, 0, 0, ar, -ai, 0, 0, ai, ar];
+  }
+
+  // 复折射率金属表面的 Fresnel 反射系数（N = n + i k，k ≥ 0；外部入射，n1 = 1）
+  // c1 = cosθ_i，s2 = sin²θ_i。返回复振幅 rs、rp（标准约定，法线入射时 rp = −rs）。
+  function cMul(a, b) { return { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }; }
+  function cDiv(a, b) {
+    const d = b.re * b.re + b.im * b.im || 1e-30;
+    return { re: (a.re * b.re + a.im * b.im) / d, im: (a.im * b.re - a.re * b.im) / d };
+  }
+  function cSqrt(a) {
+    const r = Math.hypot(a.re, a.im);
+    const re = Math.sqrt(Math.max(0, (r + a.re) / 2));
+    let im = Math.sqrt(Math.max(0, (r - a.re) / 2));
+    if (a.im < 0) im = -im;
+    return { re, im };
+  }
+  function fresnelMetal(c1, s2, N) {
+    const N2 = cMul(N, N);
+    const root = cSqrt({ re: N2.re - s2, im: N2.im });   // N·cosθ_t = sqrt(N² − sin²θ_i)
+    const rs = cDiv({ re: c1 - root.re, im: -root.im }, { re: c1 + root.re, im: root.im });
+    const nc = { re: N2.re * c1, im: N2.im * c1 };       // N² cosθ_i
+    const rp = cDiv({ re: nc.re - root.re, im: nc.im - root.im }, { re: nc.re + root.re, im: nc.im + root.im });
+    return { rs, rp };
+  }
+
   // 波片（快轴为第一基向量，相位差 delta）的 Mueller
   function muRetard(delta) {
     const c = Math.cos(delta), s = Math.sin(delta);
@@ -943,19 +980,20 @@
   // 关于表面的反射（通用：适用于线段/折线/圆弧表面）。
   // 物理上镜像反射等价于沿表面切线方向反射：r = u - 2(u·n)n（n 为表面法线）。
   /* 关于表面的反射。偏振要分开看：
-       · 金属镜：r_s = r_p = 1，偏振态原样保持（理想导体只做一次几何反射，不改偏振）；
-       · 介质镜（obj.refIndex > 1）：用裸表面的菲涅耳反射系数，
-         于是**布儒斯特角上的 p 分量会被真实灭掉** —— 这正是旧实现漏掉的那一半，
-         以前无论什么角度、什么材质，反射光都按 s:p 原比例返回。 */
-  function reflectAbout(ray, hit, obj) {
+       · 金属镜（refIndex = 0）：默认是理想导体，rs = 1、rp = −1，幅度不随入射角变，
+         圆偏振反射后仍是纯圆、手性必翻（S3 反号）；
+       · 现实增强（scene.settings.polRealistic）：金属镜改用复折射率 N = n + i k
+         按菲涅耳公式算 rs、rp（都随入射角变化，且带相位差）——斜入射时 s/p 分量
+         不再等幅，圆偏振反射后变成椭圆，手性翻转程度随角度和材料变化；
+       · 介质镜（obj.refIndex > 1）：同样按菲涅耳算，布儒斯特角上 p 分量被真实灭掉。 */
+  function reflectAbout(ray, hit, obj, scene) {
     const u = norm(ray.dir);
     const n = norm(hit.normal);
     const r = sub(u, mul(n, 2 * dot(u, n)));
     let S = null;
     if (ray.S) {
       const nRef = (obj && obj.refIndex) || 0;
-      // 金属镜：rs = +1、rp = −1。p 分量的那个负号就是"几何镜像"，
-      // 少了它 45° 线偏振反射后不会翻到 −45°，圆偏振的手性也不会反转。
+      const realistic = !!(scene && scene.settings && scene.settings.polRealistic);
       let mu = muDiag(1, -1);
       if (nRef > 1) {
         const c1 = Math.abs(dot(u, n));
@@ -965,9 +1003,17 @@
         if (sq >= 0) {
           const c2 = Math.sqrt(sq);
           rs = (n1 * c1 - c2) / (n1 * c1 + c2);
-          rp = (n1 * c2 - c1) / (n1 * c2 + c1);
+          // 标准菲涅耳 r_p = (n_out c1 − n_in c2)/(n_out c1 + n_in c2)；
+          // 符号必须与 rs 的约定配套，否则法线入射时圆偏振手性不翻、斜入射手性也反。
+          rp = (c1 - n1 * c2) / (c1 + n1 * c2);
         }
         mu = muDiag(rs, rp);
+      } else if (realistic) {
+        const c1 = Math.abs(dot(u, n));
+        const s2 = Math.max(0, 1 - c1 * c1);
+        const N = { re: obj && obj.metalN != null ? obj.metalN : 0.96, im: Math.max(0, obj && obj.metalK != null ? obj.metalK : 6.69) };
+        const f = fresnelMetal(c1, s2, N);
+        mu = muDiagC(f.rs, f.rp);
       }
       S = polApply(ray.S, u, r, incidentS(u, n), mu);
     }
@@ -1007,8 +1053,8 @@
     return [makeChild(hit.point, u2, ray)];
   }
 
-  function mirrorInteract(ray, hit, obj) {
-    return reflectAbout(ray, hit, obj);
+  function mirrorInteract(ray, hit, obj, scene) {
+    return reflectAbout(ray, hit, obj, scene);
   }
 
   function arcMirrorInteract(ray, hit, obj) {
@@ -1254,9 +1300,16 @@
     const t = norm(sub(obj.p2, obj.p1));
     const u = norm(ray.dir);
     const T = obj.transRatio;
+    const R = 1 - T;
     const refl = sub(mul(t, 2 * dot(u, t)), u);
+    // 反射支路和金属镜一样做一次几何反射（rs = +√R、rp = −√R）：p 分量反号 → 圆偏振翻手性。
+    // 以前反射支直接 makeChild 继承 S，手性不翻；透射支保持原偏振、只按 T 衰减。
+    const nrm = hit.normal || perp(t);
+    const Sref = ray.S
+      ? polApply(ray.S, u, refl, incidentS(u, nrm), muDiag(Math.sqrt(Math.max(0, R)), -Math.sqrt(Math.max(0, R))))
+      : null;
     return [
-      makeChild(hit.point, refl, ray, ray.brightness * (1 - T)),
+      makeChild(hit.point, refl, ray, ray.brightness * R, null, Sref),
       makeChild(hit.point, u, ray, ray.brightness * T),
     ];
   }
@@ -1748,11 +1801,14 @@
     create: (p = {}) => ({
       type: 'mirror',
       p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
-      // refIndex = 0 是金属镜（rs = rp，偏振态原样保持）；
+      // refIndex = 0 是金属镜（默认理想导体 rs=1、rp=−1；开启「现实增强」后按复折射率 n+ik 算菲涅耳）；
       // >1 视为裸介质表面，反射按菲涅耳 Rs/Rp 分开算 —— 布儒斯特角上 p 分量会被灭掉
       refIndex: p.refIndex ?? 0,
+      // 现实增强用的金属复折射率（默认铝在 550 nm 附近：n≈0.96、k≈6.69）
+      metalN: p.metalN ?? 0.96,
+      metalK: p.metalK ?? 6.69,
       intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
-      interact(ray, hit) { return mirrorInteract(ray, hit, this); },
+      interact(ray, hit, scene) { return mirrorInteract(ray, hit, this, scene); },
     }),
   });
 
@@ -2678,6 +2734,11 @@
      它们的轴本来就是板面内的方向 cos(a)·t + sin(a)·e3，3D 里同样定义良好。 */
   const POL3_TYPES = { polarizer: 1, circularPolarizer: 1, clcPolarizer: 1, waveplate: 1, detector: 1 };
 
+  /* 反射镜在 3D 里同样必须自己算：棱柱路径会把 S 摘掉再整体搬回去，等于反射不改偏振
+     （圆偏振手性不翻、现实增强的金属菲涅耳也失效）。反射定律本身是纯向量的，
+     intersect3 已经给出 3D 法线，直接复用 2D 的 interact 即可。 */
+  const REFLECT3_TYPES = { mirror: 1, arcMirror: 1, parabolicMirror: 1, customMirror: 1, paramMirror: 1, curveMirror: 1 };
+
   /* 回转折射体（球面透镜）的 3D 交互。
      折射公式本身是纯向量的（Snell 向量式 + Fresnel），只要给它 3D 法线就能直接算，
      不需要另写一套。唯一要判断的是「入射点落在介质的哪一侧」——
@@ -2738,11 +2799,12 @@
       c.interact = (ray, hit) => (o.type === 'louver1'
         ? louver1Interact(ray, hit, c, f.e3)
         : louverInteract(ray, hit, c, f.e3));
-    } else if (POL3_TYPES[o.type]) {
+    } else if (POL3_TYPES[o.type] || REFLECT3_TYPES[o.type]) {
       /* 偏振元件在 3D 里必须自己算：棱柱那条路径会把 S 摘掉（局部 2D 法线丢了面外分量），
          偏振片的 Mueller 就白算了。它们的「轴」是板面内的方向  cos(a)·t + sin(a)·e3，
          3D 里同样定义良好，所以直接复用 2D 的 interact —— this 指向代理，
-         p1/p2 已是 3D 端点、__e3 也已就位。 */
+         p1/p2 已是 3D 端点、__e3 也已就位。
+         反射镜同理：3D 法线直接进 reflectAbout，圆偏振手性与金属菲涅耳才不会被摘掉。 */
       c.interact = o.interact;
     } else if (isPrism(o)) {
       if (!isThin3d(o)) c.interact = (ray, hit, scene) => prismInteract3(o, ray, hit, scene);
