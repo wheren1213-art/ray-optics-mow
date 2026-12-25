@@ -55,6 +55,9 @@
     box: null,     // 2D 框选：{ a, b, base }（世界坐标）
     box3: null,    // 3D 框选：{ a, b, base }（屏幕坐标，3D 里没有"世界坐标"可用）
     scope: {},     // 表达式作用域（模块参数 / 变量将来注入这里）
+    /* 光线探测器：点选一条光线后记录 { index, src, idx }。index 指向 lastResult.rays，
+       src/idx 用来校验重算后还是同一条发射光线；场景一改（pushHistory / 撤销）就清空。 */
+    raySel: null,
   };
 
   const CATS = [
@@ -467,6 +470,7 @@
     for (const o of (list || [])) if (o && out.indexOf(o) < 0) out.push(o);
     state.selection = out;
     state.selected = out.length === 1 ? out[0] : null;
+    if (out.length && state.raySel) { state.raySel = null; renderRayPanel(); }
     renderProps(); updateHint(); syncAlignButtons();
     syncPivot3();                 // 3D：选中什么就绕什么转
   }
@@ -490,6 +494,7 @@
     if (history.idx >= 0 && history.stack[history.idx] === snap) return;   // 无变化
     const coalesce = !!key && key === history.key && now - history.time < 700;
     history.key = key || null; history.time = now;
+    state.raySel = null;       // 场景变了，原先选中的光线索引不再可信
     if (coalesce && history.idx > 0) {
       history.stack[history.idx] = snap;
     } else {
@@ -506,6 +511,7 @@
     state.objects = rebuildObjects(json);
     state.selection = []; state.selected = null; state.hover = null;
     state.drag = null; state.box = null; state.pending = null;
+    state.raySel = null;
     renderProps(); syncAlignButtons(); render();
     scheduleAutosave();       // 撤销/重做也要写盘，否则刷新后回到撤销前的场景
   }
@@ -851,6 +857,7 @@
         canvas.style.cursor = V.dragMode() === 'pan' ? 'move' : 'grabbing';
         return;
       }
+      if (state.tool === 'rayProbe') return;   // 光线探测器只在 2D 使用
       if (e.button !== 0) return;              // 其余键不参与选择
 
       const hit = V.pickAt(sp, 10);
@@ -871,6 +878,21 @@
       state.box3 = { a: sp, b: sp, base };
       canvas.style.cursor = 'crosshair';
       render();
+      return;
+    }
+
+    if (state.tool === 'rayProbe') {
+      if (e.button === 1 || e.button === 2 || state.spaceDown) {
+        state.drag = { mode: 'pan', last: sp };
+        canvas.style.cursor = 'grabbing';
+        e.preventDefault();
+        return;
+      }
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const hr = rayHitAt(sp);
+      if (hr) selectRay(hr.index);
+      else if (state.raySel) clearRaySel(true);
       return;
     }
 
@@ -1159,6 +1181,7 @@
 
     if (e.key === 'Escape') {
       state.pending = null; state.drag = null; state.box = null; state.box3 = null;
+      state.raySel = null;
       setTool('select'); render(); return;
     }
     if (typing) return;                       // 输入框内不拦截快捷键
@@ -2447,10 +2470,264 @@
     return ortho ? base + ' · 按住 <b>Shift</b> 横平竖直' : base;
   }
 
+  /* ===================== 光线探测器 =====================
+     点选一条光线后，右侧列出它的编号、亮度、波长、偏振，
+     以及**按顺序经过的全部元件**（命中点、入射亮度、入射偏振、分支数）。
+     events 由引擎在 trace() 里逐次命中时追加（见 optics.js）。 */
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[ch]));
+  }
+
+  function objLabel(o) {
+    const raw = (O && O.unwrap3) ? O.unwrap3(o) : o;
+    if (!raw) return '未知元件';
+    if (raw.name) return raw.name;
+    const def = TYPES[raw.type];
+    return def ? def.label : (raw.type || '元件');
+  }
+
+  // 当前选中的光线：用 src/idx 校验重算后还是同一条发射光线
+  function selectedRay() {
+    const sel = state.raySel;
+    if (!sel || !lastResult || !lastResult.rays) return null;
+    const r = lastResult.rays[sel.index];
+    if (!r) return null;
+    if (r.src !== sel.src || r.idx !== sel.idx) return null;
+    return r;
+  }
+
+  function segDist2(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay;
+    const l2 = dx * dx + dy * dy;
+    let t = l2 > 1e-12 ? ((px - ax) * dx + (py - ay) * dy) / l2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const qx = ax + t * dx, qy = ay + t * dy;
+    return (px - qx) * (px - qx) + (py - qy) * (py - qy);
+  }
+
+  // 屏幕点 sp 到各光线折线的最近距离（像素）；只考虑当前画得出来的光线
+  function rayHitAt(sp, tolPx) {
+    if (!lastResult || !lastResult.rays) return null;
+    const vm = state.settings.mode || 'rays';
+    if (vm !== 'rays' && vm !== 'extended') return null;   // 成像/观察者模式不画光线
+    const tol = (tolPx === undefined ? 7 : tolPx);
+    const tol2 = tol * tol;
+    const cutoff = state.settings.cutoff;
+    let best = null, bestD2 = Infinity, bestRel = -1;
+    for (let i = 0; i < lastResult.rays.length; i++) {
+      const ray = lastResult.rays[i];
+      const rel = O.relBrightness(ray);
+      if (rel < cutoff) continue;
+      const pts = rayPts(ray);
+      if (pts.length < 2) continue;
+      let prev = w2s(pts[0]);
+      for (let k = 1; k < pts.length; k++) {
+        const cur = w2s(pts[k]);
+        const d2 = segDist2(sp.x, sp.y, prev.x, prev.y, cur.x, cur.y);
+        if (d2 <= tol2) {
+          // 距离接近时优先选更亮的那条（一束光叠在一起时点到的总是主光线）
+          if (d2 < bestD2 - 0.25 || (Math.abs(d2 - bestD2) <= 0.25 && rel > bestRel)) {
+            bestD2 = d2; bestRel = rel; best = { index: i, dist: Math.sqrt(d2), ray };
+          }
+        }
+        prev = cur;
+      }
+    }
+    return best;
+  }
+
+  function selectRay(index) {
+    if (!lastResult || !lastResult.rays) return;
+    const r = lastResult.rays[index];
+    if (!r) return;
+    state.raySel = { index, src: r.src, idx: r.idx };
+    renderRayPanel();
+    updateHint();
+    render();
+  }
+
+  function clearRaySel(needRender) {
+    if (!state.raySel) return;
+    state.raySel = null;
+    renderRayPanel();
+    updateHint();
+    if (needRender) render();
+  }
+
+  // 偏振态的人话描述（与「偏振着色」同一套判据，保证面板与颜色对得上）
+  function polSummary(S) {
+    if (!S || !(S[0] > 1e-12)) return { text: '无偏振数据', rgb: [150, 150, 150] };
+    const pc = O.polColorOf(S);
+    const c = Math.min(1, Math.abs(S[3]) / S[0]);
+    let text;
+    if (pc.dop < 0.02) text = '非偏振';
+    else if (c >= 0.995) text = (S[3] >= 0 ? '右旋' : '左旋') + '圆偏振';
+    else if (c > 0.01) text = (S[3] >= 0 ? '右旋' : '左旋') + `椭圆偏振（椭圆率 ${Math.abs(pc.ell).toFixed(1)}°）`;
+    else {
+      const a = pc.az;
+      const tag = Math.abs(a) < 0.5 ? '（P 面内）' : (Math.abs(Math.abs(a) - 90) < 0.5 ? '（S ⊥纸面）' : '');
+      text = `线偏振 ${a.toFixed(1)}°${tag}`;
+    }
+    if (pc.dop < 0.98) text += ` · 偏振度 ${pc.dop.toFixed(2)}`;
+    return { text, rgb: pc.rgb };
+  }
+
+  function fmtPoint(p) {
+    if (!p) return '—';
+    const f = (v) => (Math.round(v * 10) / 10).toString();
+    return `(${f(p.x)}, ${f(p.y)})`;
+  }
+
+  let rayPanelObjs = [];
+  let rayPanelKey = '';
+
+  // 显示光线探测器面板时把「属性」区让出来，避免右侧同时挂两段说明
+  function setPropsVisible(v) {
+    const p = document.getElementById('props');
+    if (!p) return;
+    p.style.display = v ? '' : 'none';
+    const h = p.previousElementSibling;
+    if (h && h.tagName && String(h.tagName).toLowerCase() === 'h3') h.style.display = v ? '' : 'none';
+  }
+
+  function renderRayPanel() {
+    const el = document.getElementById('rayPanel');
+    if (!el) return;
+    const r = selectedRay();
+    if (!r) {
+      if (state.raySel) state.raySel = null;   // 场景重算后对不上 → 视为未选中
+      el.style.display = 'none';
+      el.innerHTML = '';
+      rayPanelObjs = []; rayPanelKey = '';
+      setPropsVisible(true);
+      return;
+    }
+    const sel = state.raySel;
+    const evs = r.events || [];
+    const key = `${sel.index}|${sel.src}|${sel.idx}|${evs.length}|${r.brightness}`;
+    if (key === rayPanelKey && el.innerHTML) return;
+
+    const b0 = r.b0 > 0 ? r.b0 : r.brightness;
+    const rel = rayRel(r);
+    const srcObj = (state.objects || [])[r.src];
+    const srcName = srcObj ? objLabel(srcObj) : `#${r.src + 1}`;
+    const endText = r.escaped ? '射出画面（未再命中元件）'
+      : (evs.length ? `终止于 ${objLabel(evs[evs.length - 1].obj)}` : '未命中元件');
+    const polEnd = polSummary(r.S);
+    const nSeg = Math.max(0, (r.points ? r.points.length : 1) - 1);
+
+    let html = '';
+    html += `<div class="ptitle">光线 #${r.src + 1}-${r.idx + 1}<span class="tag">探测器</span>`
+      + `<button class="rayx" type="button" data-act="clearRay" title="取消选中（Esc）">✕</button></div>`;
+
+    // —— 重点：经过的元件 ——
+    html += `<div class="pgroup">经过的元件（按顺序，共 ${evs.length} 个）</div>`;
+    if (!evs.length) {
+      html += `<div class="ray-empty">这条光线从光源射出后<b>没有经过任何元件</b>，直接射向远处。</div>`;
+    } else {
+      html += '<div class="ray-chain">';
+      evs.forEach((ev, i) => {
+        const ps = polSummary(ev.S);
+        const relEv = b0 > 0 ? Math.max(0, Math.min(1, ev.brightness / b0)) : 0;
+        const brTxt = ev.branch > 1 ? `分出 ${ev.branch} 支` : (ev.branch === 0 ? '终止' : '继续传播');
+        html += `<div class="ray-ev" data-ev="${i}" title="点击选中该元件">`
+          + `<div class="evh"><span class="evno">${i + 1}</span><b>${escHtml(objLabel(ev.obj))}</b>`
+          + `<span class="evb">${brTxt}</span></div>`
+          + `<div class="evm">命中点 <b>${escHtml(fmtPoint(ev.point))}</b>`
+          + ` · 入射亮度 <b>${(ev.brightness || 0).toFixed(4)}</b>（${(relEv * 100).toFixed(1)}%）</div>`
+          + `<div class="evm">入射偏振 <span class="poldot" style="background:rgb(${ps.rgb.join(',')})"></span>${escHtml(ps.text)}</div>`
+          + `</div>`;
+      });
+      html += '</div>';
+    }
+
+    // —— 光线信息 ——
+    html += `<div class="pgroup">光线信息</div>`;
+    html += `<div class="ray-kv"><span>光源</span><span>${escHtml(srcName)}（第 ${r.src + 1} 个，第 ${r.idx + 1} 条）</span></div>`;
+    html += `<div class="ray-kv"><span>出射亮度</span><span>${b0.toFixed(4)}</span></div>`;
+    html += `<div class="ray-kv"><span>当前亮度</span><span>${r.brightness.toFixed(4)}（${(rel * 100).toFixed(1)}%）</span></div>`;
+    html += `<div class="ray-kv"><span>波长</span><span>${r.wavelength !== undefined ? r.wavelength + ' nm' : '—'}</span></div>`;
+    html += `<div class="ray-kv"><span>路径</span><span>${nSeg} 段 · 经过 ${evs.length} 个元件</span></div>`;
+    html += `<div class="ray-kv"><span>终点</span><span>${escHtml(endText)}</span></div>`;
+    html += `<div class="ray-kv"><span>末态偏振</span><span><span class="poldot" style="background:rgb(${polEnd.rgb.join(',')})"></span>${escHtml(polEnd.text)}</span></div>`;
+    html += `<div class="ray-tip">点击上方元件卡片可直接选中该元件；点击画布上另一条光线可切换。</div>`;
+
+    el.innerHTML = html;
+    el.style.display = 'block';
+    setPropsVisible(false);
+    rayPanelKey = key;
+    rayPanelObjs = evs.map(ev => ev.obj);
+    if (!el._rayBound) {
+      el._rayBound = true;
+      el.onclick = (e) => {
+        let node = e.target;
+        while (node && node !== el) {
+          const ds = node.dataset || {};
+          if (ds.act === 'clearRay') { clearRaySel(true); return; }
+          if (ds.ev !== undefined && ds.ev !== '') {
+            const obj = rayPanelObjs[Number(ds.ev)];
+            if (obj) {
+              const raw = (O && O.unwrap3) ? O.unwrap3(obj) : obj;
+              setTool('select');
+              select(raw);
+              render();
+            }
+            return;
+          }
+          node = node.parentNode;
+        }
+      };
+    }
+  }
+
+  // 选中光线的加粗高亮 + 经过元件的编号标记
+  function drawSelectedRay() {
+    const vm = state.settings.mode || 'rays';
+    if (vm !== 'rays' && vm !== 'extended') return;   // 成像/观察者模式不画光线
+    const r = selectedRay();
+    if (!r) return;
+    const pts = rayPts(r).map(w2s);
+    if (pts.length < 2) return;
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.globalAlpha = 0.38;
+    ctx.strokeStyle = T().select;
+    ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke();
+    const evs = r.events || [];
+    for (let i = 0; i < evs.length; i++) {
+      const ev = evs[i];
+      if (!ev.point) continue;
+      const P = w2s(ev.point);
+      ctx.beginPath(); ctx.arc(P.x, P.y, 8.5, 0, 2 * Math.PI);
+      ctx.fillStyle = T().select; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px "Segoe UI", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1), P.x, P.y + 0.5);
+    }
+    ctx.restore();
+  }
+
   function updateHint() {
     const el = document.getElementById('hint');
     if (!el) return;
     if (is3dView()) {
+      if (state.tool === 'rayProbe') {
+        el.innerHTML = '<b>光线探测器</b>：请在 <b>2D 视图</b> 下点击光线（3D 里暂不支持点选光线）';
+        return;
+      }
       const n = state.selection.length;
       const piv = n
         ? `已选中 <span class="sel">${n > 1 ? n + ' 个元件' : TYPES[state.selection[0].type].label}</span> · 旋转中心＝<b>选区中心</b>`
@@ -2474,6 +2751,19 @@
           observer: ' · <b>观察者</b>：拖动蓝圆移动瞳孔，拖右侧红方块改瞳孔半径',
         }[mode] || '';
         el.innerHTML = `选择模式：<b>点击</b>选中 · <b>Shift+点击</b> 加选 · 空白处<b>拖动框选</b> · <b>中键/右键</b>拖动平移 · 滚轮缩放 · <b>Ctrl+Z</b> 撤销${modeTip}`;
+      }
+    } else if (state.tool === 'rayProbe') {
+      const vm = state.settings.mode || 'rays';
+      if (vm !== 'rays' && vm !== 'extended') {
+        el.innerHTML = '光线探测器：当前视图模式不画光线，请先把右侧「视图模式」切回 <b>光线</b> 或 <b>延长线</b>，再点击一条光线 · <b>Esc</b> 退出';
+        return;
+      }
+      const r = selectedRay();
+      if (r) {
+        const names = (r.events || []).map(ev => objLabel(ev.obj));
+        el.innerHTML = `光线探测器：已选中 <span class="sel">#${r.src + 1}-${r.idx + 1}</span> · 经过 ${names.length} 个元件${names.length ? '：' + names.map(escHtml).join(' → ') : ''} · 右侧看详情 · 点击另一条切换 · <b>Esc</b> 退出`;
+      } else {
+        el.innerHTML = '光线探测器：<b>点击画布上的一条光线</b>查看它的信息与经过的全部元件 · <b>Esc</b> 退出';
       }
     } else {
       el.innerHTML = `放置 <b>${TYPES[state.tool].label}</b>：${placementHint(state.tool)} · <b>Esc</b> 取消`;
@@ -3089,6 +3379,7 @@
     lastResult = O.trace({ objects: state.objects, settings: state.settings, scope: state.scope });
     updateCutoffNote();
     updateBudgetNote(lastResult);
+    renderRayPanel();
 
     const viewMode = state.settings.mode || 'rays';
     /* 玻璃填充画在光线**之下**（原版把玻璃放在 below-light 层，光线叠在它上面），
@@ -3122,6 +3413,7 @@
       if (TYPES[state.pending.type].placement === 'aim') drawAimPreview(state.pending.obj);
       ctx.shadowColor = T().selectDim; ctx.shadowBlur = 12; drawElement(state.pending.obj, true, false); ctx.shadowBlur = 0;
     }
+    drawSelectedRay();
     if ((state.settings.mode || 'rays') === 'observer') drawObserver();
     for (const obj of state.objects) drawBadges(obj);
     drawDetectorHits();
@@ -3675,7 +3967,9 @@
     state.tool = t;
     state.hover = null;
     document.querySelectorAll('.tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
-    canvas.style.cursor = t === 'select' ? 'default' : 'crosshair';
+    canvas.style.cursor = t === 'select' ? 'default' : (t === 'rayProbe' ? 'pointer' : 'crosshair');
+    if (t === 'rayProbe') setSelection([]);   // 探测光线时不保留元件选区/手柄
+    else if (state.raySel) { state.raySel = null; renderRayPanel(); }   // 离开探测器时收起面板
     updateHint();
   }
 
@@ -3687,6 +3981,14 @@
     sel.className = 'tool'; sel.dataset.tool = 'select'; sel.textContent = '选择/拖动';
     sel.onclick = () => { setTool('select'); state.pending = null; };
     bar.appendChild(sel);
+
+    // 光线探测器：点画布上一条光线，右侧列出它的信息与经过的全部元件
+    const probe = document.createElement('button');
+    probe.className = 'tool'; probe.dataset.tool = 'rayProbe';
+    probe.innerHTML = '<span class="ic">◎</span><span>光线探测器</span>';
+    probe.title = '点击一条光线查看它的路径、偏振与经过的全部元件';
+    probe.onclick = () => { setTool('rayProbe'); state.pending = null; };
+    bar.appendChild(probe);
 
     for (const [cat, catName] of CATS) {
       const items = Object.keys(TYPES).filter(k => TYPES[k].cat === cat);
@@ -4157,6 +4459,8 @@
       undo, redo, history, objBounds, translateObj, cloneObjects, updateHistoryButtons, pushHistory,
       getHandles, applyHandle, bulgeHandlePos, setBulgeFromPoint, alignSelection, syncAlignButtons,
       uniqueName, rehydrate, applyNumInput, CATS, SCHEMA, SEG_TYPES,
+      // 光线探测器
+      rayHitAt, selectRay, clearRaySel, selectedRay, renderRayPanel, objLabel, polSummary, drawSelectedRay, setTool,
       setViewMode, ensureObserver, syncViewControls, imagePoints, applyObserverInput, syncGlobals,
       activeDensity, setActiveDensity, fmtCutoff, cutoffHint, updateCutoffNote, updateBudgetNote,
       autosave: {

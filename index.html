@@ -113,6 +113,27 @@
     .restore .rs-note { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin-bottom: 7px; }
     .restore .btn { width: auto; display: inline-block; margin: 0 6px 0 0; padding: 5px 10px; font-size: 12px; }
     #props { border-top: 1px dashed var(--line); margin-top: 6px; padding-top: 8px; }
+    /* 光线探测器：右侧独立面板（点选光线后显示，重点列出经过的元件链） */
+    #rayPanel { display: none; border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 8px; }
+    .rayx { margin-left: auto; border: 1px solid var(--line); background: var(--panel2); color: var(--muted);
+      border-radius: 6px; cursor: pointer; font-size: 12px; padding: 1px 7px; line-height: 1.5; }
+    .rayx:hover { color: var(--ink); border-color: var(--accent); }
+    .ray-kv { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 2px 0; color: var(--label); line-height: 1.55; }
+    .ray-kv span:last-child { color: var(--ink); text-align: right; }
+    .ray-chain { display: flex; flex-direction: column; gap: 5px; margin: 4px 0 8px; }
+    .ray-ev { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px;
+      padding: 6px 8px; background: var(--piecebg); cursor: pointer; transition: background .12s, border-color .12s; }
+    .ray-ev:hover { border-color: var(--accent); background: var(--hoverbg); }
+    .ray-ev .evh { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink); }
+    .ray-ev .evno { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px;
+      border-radius: 50%; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 700; flex: 0 0 17px; }
+    .ray-ev .evb { margin-left: auto; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+    .ray-ev .evm { font-size: 11px; color: var(--muted); line-height: 1.6; margin-top: 2px; }
+    .ray-ev .evm b { color: var(--label); font-weight: 600; }
+    .poldot { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+      border: 1px solid rgba(128,128,128,0.6); vertical-align: -1px; margin-right: 4px; }
+    .ray-empty { font-size: 12px; color: var(--muted); line-height: 1.65; padding: 4px 0; }
+    .ray-tip { font-size: 10.5px; color: var(--muted); line-height: 1.5; margin-top: 4px; }
     .ptitle { font-weight: 700; font-size: 14px; margin-bottom: 8px; color: var(--accent); display: flex; align-items: center; gap: 6px; }
     .ptitle .tag { font-size: 10.5px; color: var(--muted); font-weight: 500; border: 1px solid var(--line); padding: 1px 6px; border-radius: 999px; }
     .pgroup { font-size: 11.5px; color: var(--muted); letter-spacing: 1px; margin: 12px 0 6px; padding-bottom: 3px; border-bottom: 1px solid var(--line); }
@@ -176,6 +197,7 @@
       </div>
       <h3>属性</h3>
       <div id="props"></div>
+      <div id="rayPanel"></div>
 
       <h3>对齐（多选）</h3>
       <div class="align-grid">
@@ -262,6 +284,7 @@
         • <b>选择模式</b>下：鼠标移到元件上会高亮，点击选中，<b>拖动主体平移</b>，拖端点/圆心手柄改形状。<b>按住 <code>Shift</code> 拖动</b>＝沿自身原位置的水平/竖直线移动（黄色旋转手柄锁定四个正向）。<br>
         • <b>多选</b>：空白处按住左键拖动<b>框选</b>；<code>Shift+点击</code> 加选/减选；<code>Ctrl+A</code> 全选。多选后拖任意一个可整体移动，<b>拖动途中按 <code>Shift</code></b> 可横平竖直整体移动（多选下 <code>Shift</code>+点击仍是加减选）。<br>
         • <b>对齐</b>：选中 2 个以上元件后，右侧「对齐（多选）」可按左/右/上/下边缘或水平/垂直居中排列，以选区外接框为基准；锁定元件只作参考不移动。<br>
+        • <b>光线探测器</b>（左侧工具栏「◎ 光线探测器」，仅 2D、光线/延长线模式）：<b>点击画布上任意一条光线</b>即可选中它 —— 该光线会加粗高亮，经过的每个元件命中点标上 ①②③ 编号；右侧面板列出它<b>按顺序经过的全部元件</b>（每个元件的命中点坐标、入射亮度与入射偏振、分支/终止情况）以及这条光线的光源、亮度、波长、末态偏振。点元件卡片可直接选中对应元件；点另一条光线切换，<code>Esc</code> 退出。<br>
         • <b>复制</b>：<code>Ctrl+D</code> 原位复制、<code>Ctrl+C</code>/<code>Ctrl+V</code> 复制粘贴；复制出的元件会自动被选中，可直接拖动。<br>
         • <b>撤销 / 重做</b>：<code>Ctrl+Z</code> / <code>Ctrl+Shift+Z</code>（或 <code>Ctrl+Y</code>），右侧"场景"里也有按钮。<br>
         • 选中后右侧"属性"可改<b>位置坐标</b>与参数；方向键微调，<code>Del</code> 删除，<code>Esc</code> 取消。<br>

@@ -126,7 +126,7 @@ canvas.getContext = () => ctx2d;
 canvas._rect = { left: 0, top: 0, width: 800, height: 600 };
 
 const byId = {};
-for (const id of ['hint', 'stat', 'props', 'tools', 'rayDensity', 'rdv', 'simColors', 'defWave', 'dwv',
+for (const id of ['hint', 'stat', 'props', 'rayPanel', 'tools', 'rayDensity', 'rdv', 'simColors', 'defWave', 'dwv',
   'cutoff', 'cov', 'covNote', 'budgetNote', 'showGrid', 'clearBtn', 'undoBtn', 'redoBtn', 'copyBtn', 'resetView',
   'alignLeft', 'alignHCenter', 'alignRight', 'alignTop', 'alignVCenter', 'alignBottom',
   'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn', 'circDemoBtn', 'clcDemoBtn',
@@ -2778,6 +2778,95 @@ function panelButton(text) {
   check('CLC 示例: 波长移到反射带外即全透无反射（P=0）',
     Math.abs(detPower()) < 1e-3,
     `P=${detPower()}`);
+
+  byId['demoBtn'].onclick();
+}
+
+/* 25. 光线探测器：点选光线 → 高亮 + 右侧列出经过的全部元件 */
+{
+  if (app.is3dView && app.is3dView()) app.setView('2d');
+  byId['circDemoBtn'].onclick();       // 0° 线偏振 → 偏振片 → λ/4 波片 → 圆检偏器 → 探测器
+  const rp = byId['rayPanel'];
+  const rec = (fn) => {
+    ctx2d.__ops.length = 0;
+    ctx2d.__rec = true;
+    ctx2d.lineWidth = 1; ctx2d.globalAlpha = 1;
+    ctx2d.globalCompositeOperation = 'source-over';
+    ctx2d.__dash = [];
+    fn();
+    ctx2d.__rec = false;
+    return ctx2d.__ops.slice();
+  };
+  const probeBtn = byId['tools'].children.find((b) => b.dataset.tool === 'rayProbe');
+  check('光线探测器: 工具栏有「光线探测器」按钮', !!probeBtn);
+  probeBtn.onclick();
+  check('光线探测器: 进入工具后提示点击光线', st.tool === 'rayProbe'
+    && /点击画布上的一条光线/.test(byId['hint'].innerHTML), byId['hint'].innerHTML);
+
+  // 点第一段光线上的一点（光源 -340,0 → 偏振片 -230,0 之间）
+  fireCanvas('mousedown', at({ x: -280, y: 0 }));
+  const r0 = app.selectedRay();
+  check('光线探测器: 点中光线后记录选区且面板出现', !!r0 && !!st.raySel && rp.style.display === 'block',
+    `raySel=${JSON.stringify(st.raySel)} display=${rp.style.display}`);
+  const html0 = String(rp.innerHTML);
+  check('光线探测器: 面板重点列出「经过的元件」并带数量', /经过的元件/.test(html0) && /共 4 个/.test(html0),
+    html0.slice(0, 120));
+  const names = ['polarizer', 'waveplate', 'circularPolarizer', 'detector']
+    .map((t) => app.objLabel(st.objects.find((o) => o.type === t)));
+  let lastPos = -1, inOrder = true;
+  for (const nm of names) {
+    const pos = html0.indexOf(nm);
+    if (pos < 0 || pos < lastPos) inOrder = false;
+    lastPos = pos;
+  }
+  check('光线探测器: 面板按顺序列出全部 4 个元件', inOrder, names.join(' → '));
+  check('光线探测器: 面板含命中点/入射亮度/入射偏振/光线信息',
+    /命中点/.test(html0) && /入射亮度/.test(html0) && /入射偏振/.test(html0)
+    && /出射亮度/.test(html0) && /末态偏振/.test(html0) && /波长/.test(html0));
+  check('光线探测器: 提示栏同步显示经过的元件链',
+    names.every((nm) => byId['hint'].innerHTML.indexOf(nm) >= 0) && /经过 4 个元件/.test(byId['hint'].innerHTML),
+    byId['hint'].innerHTML);
+
+  // 高亮：选中光线画粗高亮 + 每个命中点编号
+  const ops = rec(() => app.render());
+  const thick = ops.filter((x) => x.op === 'stroke' && x.w >= 7);
+  const nums = ops.filter((x) => x.op === 'text' && ['1', '2', '3', '4'].indexOf(x.s) >= 0);
+  check('光线探测器: 选中光线加粗高亮并在命中点标编号', thick.length >= 1 && nums.length === 4,
+    `粗线=${thick.length} 编号=${nums.length}`);
+
+  // 点元件卡片 → 选中该元件并退出探测器
+  const evTarget = { dataset: { ev: '1' }, parentNode: rp };
+  rp.onclick({ target: evTarget });
+  check('光线探测器: 点元件卡片选中对应元件',
+    st.tool === 'select' && st.selected === st.objects.find((o) => o.type === 'waveplate')
+    && st.raySel === null && rp.style.display === 'none',
+    `tool=${st.tool} sel=${st.selected && st.selected.type} raySel=${st.raySel}`);
+
+  // 回到探测器，再点空白处清除
+  probeBtn.onclick();
+  fireCanvas('mousedown', at({ x: -280, y: 0 }));
+  check('光线探测器: 再次点中光线', !!app.selectedRay());
+  fireCanvas('mousedown', { clientX: 780, clientY: 580, button: 0 });
+  check('光线探测器: 点空白处取消选中并收起面板', st.raySel === null && rp.style.display === 'none',
+    `raySel=${JSON.stringify(st.raySel)} display=${rp.style.display}`);
+
+  // 场景变化后原选区失效
+  fireCanvas('mousedown', at({ x: -280, y: 0 }));
+  check('光线探测器: 场景变化前已选中', !!st.raySel);
+  st.objects[0].p1.x -= 5; app.pushHistory();
+  app.render();
+  check('光线探测器: 场景变化后清空选区并收起面板', st.raySel === null && rp.style.display === 'none');
+
+  // 无元件直射光线：events 为空
+  st.objects = [app.TYPES.singleRay.create({ p1: { x: -200, y: 0 }, p2: { x: -120, y: 0 }, brightness: 1, wavelength: 550 })];
+  app.pushHistory();
+  app.setTool('rayProbe');
+  app.render();
+  fireCanvas('mousedown', at({ x: -160, y: 0 }));
+  const rFree = app.selectedRay();
+  check('光线探测器: 未经过元件的光线也能选中并提示 0 个元件',
+    !!rFree && (rFree.events || []).length === 0 && /没有经过任何元件/.test(rp.innerHTML),
+    `events=${rFree ? rFree.events.length : 'null'}`);
 
   byId['demoBtn'].onclick();
 }

@@ -2911,6 +2911,7 @@
             segS: [S0],
             src: si, idx: j,
             b0: s.brightness,      // 出射亮度：截断阈值与相对亮度都以它为基准
+            events: [],            // 逐次命中记录：{ obj, point, depth, brightness, S, branch }
           });
         }
       }
@@ -2927,7 +2928,7 @@
       n++;
       if (r.brightness < cutoff * b0Of(r)) { pruned++; continue; }
       if (r.depth >= maxDepth) {
-        out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth });
+        out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth, events: r.events });
         continue;
       }
       let best = null;
@@ -2939,7 +2940,7 @@
         if (h && h.t > 1e-6 && (!best || h.t < best.t)) best = { ...h, obj: o };
       }
       if (!best) {
-        out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth });
+        out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth, events: r.events });
         continue;
       }
       const point = best.point;
@@ -2948,8 +2949,13 @@
         { origin: r.origin, dir: r.dir, wavelength: r.wavelength, brightness: r.brightness, bs: r.bs, bp: r.bp, S: r.S, depth: r.depth },
         best, ctx
       );
+      const evs = r.events.concat([{
+        obj: best.obj, point: { x: point.x, y: point.y, ...(point.z !== undefined ? { z: point.z } : {}) },
+        depth: r.depth, brightness: r.brightness, S: r.S ? r.S.slice() : null,
+        branch: children ? children.length : 0,
+      }]);
       if (!children || children.length === 0) {
-        out.push({ points: [...r.path, point], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: false, depth: r.depth });
+        out.push({ points: [...r.path, point], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: false, depth: r.depth, events: evs });
         continue;
       }
       let emitted = false;
@@ -2961,7 +2967,7 @@
         if (!(c.brightness >= cutoff * b0Of(r))) {
           pruned++;
           if (!emitted) {
-            out.push({ points: [...r.path, point], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: false, depth: r.depth });
+            out.push({ points: [...r.path, point], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: false, depth: r.depth, events: evs });
             emitted = true;
           }
           continue;
@@ -2973,6 +2979,7 @@
           segS: [...r.segS, c.S],
           src: r.src, idx: r.idx,
           b0: r.b0,
+          events: evs,
         });
       }
     }
