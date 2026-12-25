@@ -857,7 +857,14 @@
         canvas.style.cursor = V.dragMode() === 'pan' ? 'move' : 'grabbing';
         return;
       }
-      if (state.tool === 'rayProbe') return;   // 光线探测器只在 2D 使用
+      if (state.tool === 'rayProbe') {
+        if (e.button !== 0) return;          // 右键旋转 / 中键平移已由 V.onDown 接管
+        e.preventDefault();
+        const hr = rayHitAt(sp);
+        if (hr) selectRay(hr.index);
+        else if (state.raySel) clearRaySel(true);
+        return;
+      }
       if (e.button !== 0) return;              // 其余键不参与选择
 
       const hit = V.pickAt(sp, 10);
@@ -986,6 +993,12 @@
       if (state.box3) { state.box3.b = sp; render(); return; }
       if (V && V.dragging()) { if (V.onMove(e, sp)) render(); return; }
       if (!V || sp.x < 0 || sp.y < 0 || sp.x > W || sp.y > H) return;
+      if (state.tool === 'rayProbe') {
+        // 探测光线时不拾取元件：清掉悬停高亮，光标保持十字/指针
+        if (state.hover) { state.hover = null; render(); }
+        canvas.style.cursor = 'pointer';
+        return;
+      }
       const hit = V.pickAt(sp, 10);
       if (hit !== state.hover) {
         state.hover = hit;
@@ -1053,7 +1066,7 @@
         else setSelection(b.base.concat(V ? V.boxPick(b) : []));
         render();
       }
-      canvas.style.cursor = state.hover ? 'pointer' : 'default';
+      canvas.style.cursor = state.tool === 'rayProbe' ? 'pointer' : (state.hover ? 'pointer' : 'default');
       return;
     }
     // 画笔：抬起即完成一笔，提交元件
@@ -2507,32 +2520,77 @@
     return (px - qx) * (px - qx) + (py - qy) * (py - qy);
   }
 
-  // 屏幕点 sp 到各光线折线的最近距离（像素）；只考虑当前画得出来的光线
+  // 3D 光线段 → 屏幕线段：与 view3d.js 完全同一套截断（lim）+ 近平面裁剪 + 透视投影
+  function raySeg3(V, p0, p1, lim) {
+    if (!V || !V.project || !V.segEnds) return null;
+    const l = Math.hypot(p1.x - p0.x, p1.y - p0.y, (p1.z || 0) - (p0.z || 0));
+    if (l > lim && l > 1e-9) {
+      const t = lim / l;
+      p1 = { x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t, z: (p0.z || 0) + ((p1.z || 0) - (p0.z || 0)) * t };
+    }
+    const e = V.segEnds(p0, p1);
+    if (!e) return null;
+    const A = V.project(e[0], W, H), B = V.project(e[1], W, H);
+    if (!A || !B) return null;
+    return [A, B];
+  }
+
+  function rayLimOf(V) {
+    if (V && typeof V.rayLim === 'number' && V.rayLim > 0) return V.rayLim;
+    const d = (V && V.cam && V.cam.dist) ? V.cam.dist : 300;
+    return Math.max(260, d * 3.2);
+  }
+
+  // 屏幕点 sp 到各光线折线的最近距离（像素）；2D/3D 都走这里，只考虑当前画得出来的光线
   function rayHitAt(sp, tolPx) {
     if (!lastResult || !lastResult.rays) return null;
-    const vm = state.settings.mode || 'rays';
-    if (vm !== 'rays' && vm !== 'extended') return null;   // 成像/观察者模式不画光线
     const tol = (tolPx === undefined ? 7 : tolPx);
     const tol2 = tol * tol;
+    const is3 = is3dView();
+    const V = is3 ? (typeof window !== 'undefined' ? window.View3D : null) : null;
+    if (is3) {
+      if (!V || !V.project || !V.segEnds) return null;
+    } else {
+      const vm = state.settings.mode || 'rays';
+      if (vm !== 'rays' && vm !== 'extended') return null;   // 成像/观察者模式不画光线
+    }
     const cutoff = state.settings.cutoff;
+    let maxB = 0;
+    if (is3) for (const rr of lastResult.rays) { const b = rr.brightness || 0; if (b > maxB) maxB = b; }
+    const lim = is3 ? rayLimOf(V) : 0;
     let best = null, bestD2 = Infinity, bestRel = -1;
     for (let i = 0; i < lastResult.rays.length; i++) {
       const ray = lastResult.rays[i];
-      const rel = O.relBrightness(ray);
-      if (rel < cutoff) continue;
-      const pts = rayPts(ray);
-      if (pts.length < 2) continue;
-      let prev = w2s(pts[0]);
-      for (let k = 1; k < pts.length; k++) {
-        const cur = w2s(pts[k]);
-        const d2 = segDist2(sp.x, sp.y, prev.x, prev.y, cur.x, cur.y);
+      let rel;
+      if (is3) {
+        // 3D 渲染按「本次最亮光线」归一化亮度，这里用同一口径挑主光线
+        rel = maxB > 0 ? Math.max(0, (ray.brightness || 0) / maxB) : 0;
+        if (!(rel > 0)) continue;
+      } else {
+        rel = O.relBrightness(ray);
+        if (rel < cutoff) continue;
+      }
+      let segs = [];
+      if (is3) {
+        const pts = ray.points || [];
+        for (let k = 0; k + 1 < pts.length; k++) {
+          const sg = raySeg3(V, pts[k], pts[k + 1], lim);
+          if (sg) segs.push(sg);
+        }
+      } else {
+        const pts = rayPts(ray);
+        if (pts.length < 2) continue;
+        let prev = w2s(pts[0]);
+        for (let k = 1; k < pts.length; k++) { const cur = w2s(pts[k]); segs.push([prev, cur]); prev = cur; }
+      }
+      for (const [a, b] of segs) {
+        const d2 = segDist2(sp.x, sp.y, a.x, a.y, b.x, b.y);
         if (d2 <= tol2) {
           // 距离接近时优先选更亮的那条（一束光叠在一起时点到的总是主光线）
           if (d2 < bestD2 - 0.25 || (Math.abs(d2 - bestD2) <= 0.25 && rel > bestRel)) {
             bestD2 = d2; bestRel = rel; best = { index: i, dist: Math.sqrt(d2), ray };
           }
         }
-        prev = cur;
       }
     }
     return best;
@@ -2577,7 +2635,7 @@
   function fmtPoint(p) {
     if (!p) return '—';
     const f = (v) => (Math.round(v * 10) / 10).toString();
-    return `(${f(p.x)}, ${f(p.y)})`;
+    return p.z !== undefined ? `(${f(p.x)}, ${f(p.y)}, ${f(p.z)})` : `(${f(p.x)}, ${f(p.y)})`;
   }
 
   let rayPanelObjs = [];
@@ -2682,12 +2740,61 @@
     }
   }
 
-  // 选中光线的加粗高亮 + 经过元件的编号标记
+  // 命中点编号标记：①②③…（2D 传 w2s，3D 传透视投影）
+  function drawRayEventMarks(evs, proj) {
+    for (let i = 0; i < evs.length; i++) {
+      const ev = evs[i];
+      if (!ev.point) continue;
+      const P = proj(ev.point);
+      if (!P) continue;
+      ctx.beginPath(); ctx.arc(P.x, P.y, 8.5, 0, 2 * Math.PI);
+      ctx.fillStyle = T().select; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px "Segoe UI", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1), P.x, P.y + 0.5);
+    }
+  }
+
+  // 选中光线的加粗高亮 + 经过元件的编号标记（2D 与 3D 共用同一套样式）
   function drawSelectedRay() {
-    const vm = state.settings.mode || 'rays';
-    if (vm !== 'rays' && vm !== 'extended') return;   // 成像/观察者模式不画光线
+    const is3 = is3dView();
+    if (!is3) {
+      const vm = state.settings.mode || 'rays';
+      if (vm !== 'rays' && vm !== 'extended') return;   // 成像/观察者模式不画光线
+    }
     const r = selectedRay();
     if (!r) return;
+    if (is3) {
+      const V = (typeof window !== 'undefined') ? window.View3D : null;
+      if (!V || !V.project || !V.segEnds) return;
+      const lim = rayLimOf(V);
+      const pts = r.points || [];
+      const segs = [];
+      for (let k = 0; k + 1 < pts.length; k++) {
+        const sg = raySeg3(V, pts[k], pts[k + 1], lim);
+        if (sg) segs.push(sg);
+      }
+      if (!segs.length) return;
+      ctx.save();
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.globalAlpha = 0.38;
+      ctx.strokeStyle = T().select;
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      for (const [A, B] of segs) { ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (const [A, B] of segs) { ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); }
+      ctx.stroke();
+      drawRayEventMarks(r.events || [], (p) => V.project(p, W, H));
+      ctx.restore();
+      return;
+    }
     const pts = rayPts(r).map(w2s);
     if (pts.length < 2) return;
     ctx.save();
@@ -2704,19 +2811,7 @@
     ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
     ctx.stroke();
-    const evs = r.events || [];
-    for (let i = 0; i < evs.length; i++) {
-      const ev = evs[i];
-      if (!ev.point) continue;
-      const P = w2s(ev.point);
-      ctx.beginPath(); ctx.arc(P.x, P.y, 8.5, 0, 2 * Math.PI);
-      ctx.fillStyle = T().select; ctx.fill();
-      ctx.lineWidth = 1.5; ctx.strokeStyle = '#ffffff'; ctx.stroke();
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 10px "Segoe UI", sans-serif';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(String(i + 1), P.x, P.y + 0.5);
-    }
+    drawRayEventMarks(r.events || [], w2s);
     ctx.restore();
   }
 
@@ -2725,7 +2820,13 @@
     if (!el) return;
     if (is3dView()) {
       if (state.tool === 'rayProbe') {
-        el.innerHTML = '<b>光线探测器</b>：请在 <b>2D 视图</b> 下点击光线（3D 里暂不支持点选光线）';
+        const r = selectedRay();
+        if (r) {
+          const names = (r.events || []).map(ev => objLabel(ev.obj));
+          el.innerHTML = `光线探测器：已选中 <span class="sel">#${r.src + 1}-${r.idx + 1}</span> · 经过 ${names.length} 个元件${names.length ? '：' + names.map(escHtml).join(' → ') : ''} · 右侧看详情 · <b>右键拖</b>旋转 · <b>中键/空格拖</b>平移 · 点击另一条切换 · <b>Esc</b> 退出`;
+        } else {
+          el.innerHTML = '光线探测器：<b>点击 3D 画面中的一条光线</b>查看它的信息与经过的全部元件 · <b>右键拖</b>旋转 · <b>中键/空格拖</b>平移 · <b>滚轮</b>缩放 · <b>Esc</b> 退出';
+        }
         return;
       }
       const n = state.selection.length;
@@ -3247,6 +3348,7 @@
     lastResult = res;
     updateCutoffNote();
     updateBudgetNote(res);
+    renderRayPanel();
     V.enabled = true;
     /* 旋转中心恒等于选中元件的中心：每帧重算，元件被改坐标/拖动/撤销后中心立刻跟上。
        代价是每个选中元件一次 center2d + P3（纯算术），远小于追踪本身。 */
@@ -3256,6 +3358,7 @@
       selected: state.selection, hover: state.hover, box: state.box3,
       colorOf: rayTint3,     // 偏振着色：逐条光线按 Stokes 上色
     });
+    drawSelectedRay();       // 光线探测器：选中光线加粗高亮 + 命中点编号（透视投影）
 
     /* 拖拽会连续改相机角度，让下拉跟上：不重建 DOM，只改值。
        角度一旦离开预设就显示「自由」，用户不会以为还停在「侧视」上。 */
@@ -3268,6 +3371,7 @@
       }
       if (ps.value !== cur) ps.value = cur;
     }
+    updateHint();
   }
 
   function syncViewTabs() {

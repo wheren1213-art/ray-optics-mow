@@ -321,3 +321,7 @@ SCHEMA 也没给 `spreadH`。所以点光源收窄发散角后**永远是正圆�
   `drawSelectedRay`（选中光线加粗高亮 + 命中点 ①②③ 编号）、`objLabel` / `polSummary`。
   点元件卡片可直接选中该元件；场景改动（`pushHistory` / 撤销 / 切工具 / Esc）自动清空选区。
 - **验证**：`test_optics` 303/0，`test_ui` 465/0（新增光线探测器 14 条：按钮/提示/命中/面板顺序与字段/高亮编号/卡片选元件/空白取消/场景变化清空/无元件直射光线）。
+- **3D 支持（同日追加）**：`rayHitAt` 增加 3D 分支——用 `View3D.project` / `segEnds` 把光线段按与渲染一致的近平面裁剪 + 远端 `lim` 截断后投影到屏幕做距离命中（等距优先亮光线）；
+  `drawSelectedRay` 3D 分支在 `V.render` 之后按透视投影画高亮与命中点编号；`render3d` 调用 `renderRayPanel` / `drawSelectedRay`；
+  `view3d.js` 暴露 `rayLim`（上一帧截断距离）；3D 下右键旋转/中键平移/滚轮缩放照常，探测工具不拾取元件；3D `events.point` 统一带 `z`（平面内元件为 0）。
+  `test_ui` 474/0（新增 3D 光线探测器 9 条）；Edge 无头截图 `_shots/QB_光线探测器_3D侧视.png`、`QC_光线探测器_3D立体.png` 核验。

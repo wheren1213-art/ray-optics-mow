@@ -2950,7 +2950,7 @@
         best, ctx
       );
       const evs = r.events.concat([{
-        obj: best.obj, point: { x: point.x, y: point.y, ...(point.z !== undefined ? { z: point.z } : {}) },
+        obj: best.obj, point: { x: point.x, y: point.y, ...((is3 || point.z !== undefined) ? { z: point.z || 0 } : {}) },
         depth: r.depth, brightness: r.brightness, S: r.S ? r.S.slice() : null,
         branch: children ? children.length : 0,
       }]);

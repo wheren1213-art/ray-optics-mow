@@ -2871,5 +2871,70 @@ function panelButton(text) {
   byId['demoBtn'].onclick();
 }
 
+/* 26. 光线探测器在 3D 视图下同样可用 */
+{
+  const V = sandbox.window.View3D;
+  const rp = byId['rayPanel'];
+  const probeBtn = byId['tools'].children.find((b) => b.dataset.tool === 'rayProbe');
+  const rec = (fn) => {
+    ctx2d.__ops.length = 0;
+    ctx2d.__rec = true;
+    ctx2d.lineWidth = 1; ctx2d.globalAlpha = 1;
+    ctx2d.globalCompositeOperation = 'source-over';
+    ctx2d.__dash = [];
+    fn();
+    ctx2d.__rec = false;
+    return ctx2d.__ops.slice();
+  };
+  byId['circDemoBtn'].onclick();
+  app.setView('3d');
+  probeBtn.onclick();
+  app.render();
+  check('3D 光线探测器: 进入工具后提示点击 3D 光线（不再提示仅 2D）',
+    st.tool === 'rayProbe' && /点击 3D 画面中的一条光线/.test(byId['hint'].innerHTML)
+    && !/暂不支持/.test(byId['hint'].innerHTML), byId['hint'].innerHTML);
+  check('3D 光线探测器: View3D 暴露 rayLim 截断距离', typeof V.rayLim === 'number' && V.rayLim > 0,
+    String(V.rayLim));
+
+  const vp = V.viewport;
+  const q = V.project({ x: -280, y: 0, z: 0 }, vp.W, vp.H);
+  check('3D 光线探测器: 光线上的点可投影到屏幕', !!q && isFinite(q.x) && isFinite(q.y),
+    q ? `${q.x.toFixed(1)},${q.y.toFixed(1)}` : 'null');
+  fireCanvas('mousedown', { clientX: q.x, clientY: q.y, button: 0 });
+  const r3 = app.selectedRay();
+  check('3D 光线探测器: 点击 3D 光线后选中并弹出面板',
+    !!r3 && !!st.raySel && rp.style.display === 'block' && /经过的元件/.test(rp.innerHTML),
+    `raySel=${JSON.stringify(st.raySel)} display=${rp.style.display}`);
+  const names = ['polarizer', 'waveplate', 'circularPolarizer', 'detector']
+    .map((t) => app.objLabel(st.objects.find((o) => o.type === t)));
+  check('3D 光线探测器: 面板按顺序列出 4 个元件且命中点带 z 坐标',
+    names.every((nm) => rp.innerHTML.indexOf(nm) >= 0) && /共 4 个/.test(rp.innerHTML)
+    && /命中点 <b>\([^)]*,[^)]*,[^)]*\)<\/b>/.test(rp.innerHTML),
+    names.join(' → '));
+  check('3D 光线探测器: 提示栏显示选中光线与元件链',
+    /已选中/.test(byId['hint'].innerHTML) && names.every((nm) => byId['hint'].innerHTML.indexOf(nm) >= 0)
+    && /右键拖/.test(byId['hint'].innerHTML), byId['hint'].innerHTML);
+
+  const ops = rec(() => app.render());
+  const thick = ops.filter((x) => x.op === 'stroke' && x.w >= 7);
+  const nums = ops.filter((x) => x.op === 'text' && ['1', '2', '3', '4'].indexOf(x.s) >= 0);
+  check('3D 光线探测器: 3D 高亮加粗并在命中点标编号', thick.length >= 1 && nums.length === 4,
+    `粗线=${thick.length} 编号=${nums.length}`);
+
+  // 空白处点击取消
+  fireCanvas('mousedown', { clientX: 5, clientY: 595, button: 0 });
+  check('3D 光线探测器: 点空白取消选中并收起面板', st.raySel === null && rp.style.display === 'none',
+    `raySel=${JSON.stringify(st.raySel)} display=${rp.style.display}`);
+
+  // 右键按下仍交给相机旋转，不误触选光线
+  fireCanvas('mousedown', { clientX: q.x, clientY: q.y, button: 2 });
+  check('3D 光线探测器: 右键仍为相机旋转（不选中光线）',
+    V.dragMode() === 'orbit' && st.raySel === null, `drag=${V.dragMode()} raySel=${JSON.stringify(st.raySel)}`);
+  V.onUp();
+
+  app.setView('2d');
+  byId['demoBtn'].onclick();
+}
+
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
 process.exit(fail ? 1 : 0);

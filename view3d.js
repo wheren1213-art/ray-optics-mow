@@ -54,6 +54,9 @@
   /* 上一帧的元件线框与视口尺寸：拾取（点选 / 框选）直接复用渲染时算好的投影，
      不重复采样母线，也不必要求「拾取时的相机」与「画面上的相机」一致。 */
   let lastItems = [], lastW = 1, lastH = 1;
+  /* 上一帧光线绘制用的截断距离（射向远处的段在距起点 lim 处截断）。
+     光线探测器在 3D 里做屏幕命中与高亮时复用同一数值，保证「看到哪段就能点到哪段」。 */
+  let lastRayLim = 260;
 
   let _basis = null, _basisKey = '';
   function camBasis() {
@@ -700,6 +703,7 @@
         }
         return Math.max(R * 2.6, cam.dist * 3.2);
       })();
+      lastRayLim = lim;
       ctx.lineWidth = 1.1;
       let maxB = 0;
       for (const ray of result.rays) {
@@ -1011,6 +1015,7 @@
     orbitStep, panStep, setPivot, getPivot, pickAt, boxPick,
     get items() { return lastItems; },
     get viewport() { return { W: lastW, H: lastH }; },
+    get rayLim() { return lastRayLim; },
   };
   global.View3D = View3D;
   if (typeof module !== 'undefined' && module.exports) module.exports = View3D;
