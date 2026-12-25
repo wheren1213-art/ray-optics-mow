@@ -835,6 +835,71 @@
     return { rs, rp };
   }
 
+  // 蒸镀铝的 n、k。Rakić (1995), DOI 10.1364/AO.34.004755。
+  // refractiveindex.info 数据库（CC0）main/Al/nk/Rakic.yml 可见区节选，波长换算成 nm。
+  const AL_NK = [
+    [364.66, 0.39877, 4.3957], [413.28, 0.52135, 5.0008], [442.80, 0.60790, 5.3676],
+    [476.87, 0.72780, 5.7781], [516.60, 0.87340, 6.2418], [563.57, 1.07280, 6.7839],
+    [619.93, 1.36600, 7.4052], [652.25, 1.57240, 7.7354], [688.81, 1.83010, 8.0601],
+    [729.32, 2.16060, 8.3565], [774.91, 2.61540, 8.4914], [794.78, 2.76750, 8.3866],
+  ];
+  function wavelengthNm(wl) {
+    return Number.isFinite(wl) && wl > 0 ? wl : 550;
+  }
+  function aluminumIndex(wavelength) {
+    const wl = wavelengthNm(wavelength);
+    let i = 1;
+    while (i < AL_NK.length - 1 && AL_NK[i][0] < wl) ++i;
+    const a = AL_NK[i - 1], b = AL_NK[i];
+    const t = Math.max(0, Math.min(1, (wl - a[0]) / (b[0] - a[0])));
+    return { re: a[1] + t * (b[1] - a[1]), im: a[2] + t * (b[2] - a[2]) };
+  }
+
+  // 同一层是平行壁。反射改变 p 基底的方向，但入射面、入射角和 s 轴（至多差一个符号）不变。
+  // 第 j 次反射后的 Jones 矩阵为 diag(rs^j, rp^j)。复数整数幂保留每次相位且避免大计数阻塞 UI。
+  function complexPower(z, j) {
+    let result = { re: 1, im: 0 };
+    while (j > 0) {
+      if (j % 2) result = cMul(result, z);
+      j = Math.floor(j / 2);
+      if (j) z = cMul(z, z);
+    }
+    return result;
+  }
+  function louverReflection(layer, bounce = layer.count) {
+    const { dir, normal, S, rs, rp } = layer;
+    const j = Math.max(0, Math.min(layer.count, Math.floor(bounce)));
+    if (!j) return { dir, S };
+    const out = j % 2 ? sub(dir, mul(normal, 2 * dot(dir, normal))) : dir;
+    const mu = muDiagC(complexPower(rs, j), complexPower(rp, j));
+    return { dir: out, S: polApply(S, dir, out, incidentS(dir, normal), mu) };
+  }
+  // 介质 n 只用于计算壁面的相对复折射率。板前后表面的折射与损耗不在此模型内。
+  function aluminumLouver(ray, o, exit, walls) {
+    const medium = Number.isFinite(o.wallMedium) && o.wallMedium >= 1 ? o.wallMedium : 1.5;
+    const al = aluminumIndex(ray.wavelength);
+    const N = { re: al.re / medium, im: al.im / medium };
+    const layers = [];
+    let dir = norm(ray.dir), S = ray.S;
+    if (!S) {
+      const sp = raySP(ray);
+      S = [sp.p + sp.s, sp.p - sp.s, 0, 0];
+    }
+    for (const { index, normal, count } of walls) {
+      if (!Number.isSafeInteger(count) || count < 0) return [];  // 畸形输入不可进入整数幂循环
+      if (!count) { layers.push({ index, count }); continue; }
+      const c = Math.min(1, Math.abs(dot(dir, normal)));
+      const { rs, rp } = fresnelMetal(c, 1 - c * c, N);
+      // 只存每层的入口与反射系数。选择一条光线时可按需取任意一次撞壁后的完整 Stokes。
+      const layer = { index, count, normal, dir, S, rs, rp, angle: Math.acos(c) * 180 / Math.PI };
+      layers.push(layer);
+      ({ dir, S } = louverReflection(layer));
+    }
+    const child = makeChild(exit, dir, ray, undefined, null, S);
+    child.louver = { medium, layers };
+    return [child];
+  }
+
   // 波片（快轴为第一基向量，相位差 delta）的 Mueller
   function muRetard(delta) {
     const c = Math.cos(delta), s = Math.sin(delta);
@@ -1179,12 +1244,14 @@
   }
   function louverHalfAngle(o) { return Math.atan(louverTau(o)); }
 
-  function louverInteract(ray, hit, o, e3) {
+  function louverInteract(ray, hit, o, e3, scene) {
+    const realistic = !!scene?.settings?.polRealistic;
     const u0 = norm(ray.dir);
     let n = norm(hit.normal);
     if (dot(u0, n) > 0) n = mul(n, -1);                // 法线转到入射侧
     const v1 = norm(sub(o.p2, o.p1));                  // 板长方向
-    const v2 = e3 ? norm(e3) : cross3(n, v1);          // 面外方向
+    // 增强模式与波片和 3D 线框一样用固定的板内纵深轴。旧模式保留原来的侧视约定。
+    const v2 = e3 ? norm(e3) : realistic ? { x: 0, y: 0, z: 1 } : cross3(n, v1);
     const dn = Math.abs(dot(u0, n));
     if (dn < 1e-9) return [makeChild(hit.point, mul(u0, -1), ray)];   // 贴着板面走：当作全反射
 
@@ -1201,7 +1268,14 @@
     const k1 = louverBounceCount((Math.abs(u1) / dn) * t, u1 > 0 ? p - f1 : f1, p);
     const k2 = louverBounceCount((Math.abs(u2) / dn) * t, u2 > 0 ? p - f2 : f2, p);
 
-    // 奇数次翻转 = 该横向分量取反；轴向分量始终不变 → 永远从背面出去
+    if (realistic) {
+      const walls = [{ index: 1, count: k1, normal: b1 }, { index: 2, count: k2, normal: b2 }];
+      // 与 view3d.wireLouver 的实体位置对应。由背面射入时先碰第 2 层。
+      if (dot(u0, cross3(v2, v1)) > 0) walls.reverse();
+      return aluminumLouver(ray, o, hit.point, walls);
+    }
+
+    // 理想模式：奇数次翻转 = 该横向分量取反；轴向分量始终不变。
     // 每次翻转都是一次镜面反射，偏振要按平面镜 Jones（rs=+1、rp=−1）跟着翻，
     // 否则方位角 45° 下斜墙会把 P/S 按入射角拧成假角度（同一束光出射颜色各不相同）
     let u = u0;
@@ -1215,7 +1289,9 @@
     if (k2 & 1) flip(b2);
     const kk = Math.min(400, k1 + k2);
     if (S) S = S.map((v) => v * Math.pow(LOUVER_RHO, kk));
-    return [makeChild(hit.point, u, ray, ray.brightness * Math.pow(LOUVER_RHO, kk), null, S)];
+    const child = makeChild(hit.point, u, ray, ray.brightness * Math.pow(LOUVER_RHO, kk), null, S);
+    child.louver = { layers: [{ index: 1, count: k1 }, { index: 2, count: k2 }] };
+    return [child];
   }
 
   /* ---------- 单层百叶（louver1）= 单层微通道光波导 ----------
@@ -1234,7 +1310,7 @@
      所以光一定从背面出去（与正交百叶一致）；叶片一斜，反射就会把一部分光拐回去，
      这时才真的开始挡光 —— 这是斜百叶做定向控制（比如 HUD 防倒灌）的原理。 */
 
-  const LOUVER1_MAXB = 400;     // 板内最多算这么多次弹跳（掠射要撞几十次），再多就当被吸收
+  const LOUVER1_MAXB = 400;     // 理想模式保留旧上限。增强模式合并完整往返，只逐段求入口和出口。
 
   /* 叶片的两个自由度（这才是百叶的完整参数化）：
        blade  叶片倾角：叶片法线从板面内方向抬起多少 —— 剖面里的倾斜，2D 直接看得见，
@@ -1253,12 +1329,13 @@
     return { c, e, w, inPlane };
   }
 
-  function louver1Interact(ray, hit, o, e3) {
+  function louver1Interact(ray, hit, o, e3, scene) {
+    const realistic = !!scene?.settings?.polRealistic;
     const u0 = norm(ray.dir);
     let n = norm(hit.normal);
     if (dot(u0, n) > 0) n = mul(n, -1);                // 法线转到入射侧
     const v1 = norm(sub(o.p2, o.p1));
-    const v2 = e3 ? norm(e3) : cross3(n, v1);
+    const v2 = e3 ? norm(e3) : realistic ? { x: 0, y: 0, z: 1 } : cross3(n, v1);
     if (Math.abs(dot(u0, n)) < 1e-9) return [makeChild(hit.point, mul(u0, -1), ray)];
 
     const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));   // 板厚 = 通道深度
@@ -1272,13 +1349,15 @@
     const modp = (a) => ((a % pw) + pw) % pw;
 
     let P = hit.point, dir = u0, bright = ray.brightness, depth = 0;
-    /* 管壁是镜面，除了把方向折回去，还要按平面镜的 Jones（rs=+1、rp=−1）改偏振态。
+    /* 理想模式逐次翻转。增强模式先确定撞壁次数与出口，再计算累积复振幅。
+       管壁是镜面，除了把方向折回去，还要按平面镜的 Jones（rs=+1、rp=−1）改偏振态。
        少了这一步会出两种错：
          · 斜墙（方位角 ≠ 0/90）把一束纯 P 光按入射角"拧"成不同颜色 —— 同一束光的
            不同光线因为撞墙角度不同，出来有的偏红有的偏蓝，检偏器再怎么转都分不干净；
          · 45° 斜墙本来就该把面内偏振转成垂直纸面（镜像一次 = 偏振转 90°），
            不折的话颜色和实测透过率对不上。
-       每折一次同时乘 ρ，所以 S 始终与 bright 同步。 */
+       理想模式每折一次同时乘 ρ，所以 S 始终与 bright 同步。 */
+    let skipped = 0;
     let S = ray.S ? ray.S.slice() : null;
     for (let i = 0; i <= LOUVER1_MAXB; i++) {
       const fw = dot(dir, nf);          // 沿板厚的推进分量（>0 才是往后表面走）
@@ -1288,7 +1367,8 @@
       const dw = dot(dir, w);
       let tWall = Infinity;
       if (Math.abs(dw) > 1e-12) {
-        const f = modp(dot(P, w));
+        // 增强模式第一次后已经落在壁上，下一壁相距整格，避免重复取模的舍入误差。
+        const f = realistic && i ? 0 : modp(dot(P, w));
         let s = dw > 0 ? pw - f : f;
         if (!(s > 1e-12)) s = pw;                       // 正落在墙上：算整格
         tWall = s / Math.abs(dw);
@@ -1296,16 +1376,35 @@
       // 先到面：出去了（dn>0 = 从背面透出；dn<0 = 从前表面拐回去 = 被挡）
       if (!(tWall < tFace)) {
         const Pe = add(P, mul(dir, tFace));
-        return [makeChild(Pe, dir, ray, bright, null, S)];
+        if (realistic) return aluminumLouver(ray, o, Pe, [{ index: 1, count: i + skipped, normal: w }]);
+        const child = makeChild(Pe, dir, ray, bright, null, S);
+        child.louver = { layers: [{ index: 1, count: i }] };
+        return [child];
+      }
+      // 从第一壁起，两个相邻反射组成一个周期。检查中间点和末点，防止倾斜叶片从前表面提前出射。
+      if (realistic && i === 1) {
+        const middle = depth + fw * tWall;
+        const advance = mul(add(dir, u0), tWall);
+        const delta = dot(advance, nf);
+        if (delta === 0) return [];   // 中间点也未出界，恰好封闭的往返
+        const cycles = Math.floor(delta > 0 ? (t - depth) / delta : middle / -delta) - 1;
+        if (cycles > 0) {
+          skipped = 2 * cycles;
+          if (!Number.isSafeInteger(skipped)) return [];
+          P = add(P, mul(advance, cycles));
+          depth += delta * cycles;
+        }
       }
       // 先到墙：镜面翻一次，继续走
       P = add(P, mul(dir, tWall));
       depth += tWall * fw;
       const before = dir;
       dir = sub(dir, mul(w, 2 * dot(dir, w)));
-      if (S) S = polApply(S, before, dir, incidentS(before, w), muDiag(1, -1));
-      bright *= LOUVER_RHO;
-      if (S) S = S.map((v) => v * LOUVER_RHO);
+      if (!realistic) {
+        if (S) S = polApply(S, before, dir, incidentS(before, w), muDiag(1, -1));
+        bright *= LOUVER_RHO;
+        if (S) S = S.map((v) => v * LOUVER_RHO);
+      }
     }
     return [];      // 弹太多次：按吸收处理
   }
@@ -1393,6 +1492,10 @@
   }
 
   function defaultWavelengthOf(settings, obj) {
+    if (settings.polRealistic) {
+      const source = settings.simulateColors || settings.sourceWavelengths;
+      return wavelengthNm(source ? obj.wavelength : (settings.defaultWavelength ?? obj.wavelength));
+    }
     return settings.simulateColors ? obj.wavelength : settings.defaultWavelength;
   }
 
@@ -2098,7 +2201,8 @@
       // 透光半角 = atan(间距/板厚)，再按方位角放大（见 louverTau）。
       // 间距必须明显小于板厚才是百叶：0.3/0.8 这种「间距比板厚还大」的组合算出 ±69°，等于玻璃窗。
       intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
-      interact(ray, hit) { return louverInteract(ray, hit, this, null); },
+      wallMedium: p.wallMedium ?? 1.5,
+      interact(ray, hit, scene) { return louverInteract(ray, hit, this, null, scene); },
     }),
   });
 
@@ -2112,7 +2216,8 @@
       blade: p.blade ?? 0,               // 叶片倾角：剖面内的倾斜，2D 可见
       azimuth: p.azimuth ?? 0,           // 叶片方位：板面内转向，2D 不可见、3D 可见
       intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
-      interact(ray, hit) { return louver1Interact(ray, hit, this, null); },
+      wallMedium: p.wallMedium ?? 1.5,
+      interact(ray, hit, scene) { return louver1Interact(ray, hit, this, null, scene); },
     }),
   });
 
@@ -2299,6 +2404,26 @@
     }),
   });
 
+  // 透明零级单轴波片，光轴在片内，外界为空气。忽略材料色散与多次内反射。
+  // 令 a 为入射单位向量沿晶体光轴的分量，s² 为其片内分量的模方。
+  // 对普通/非普通波法向波数之差按 Δn 一阶展开：
+  //   (q_e - q_o)/Δn ≈ (1 - a²/n²) / sqrt(1 - s²/n²)。
+  // 保留原来的波前快轴投影，不改变出射方向。retard 是设计波长下的法向延迟。
+  function waveplateResponse(o, dir, wavelength) {
+    const d = norm(dir);
+    const wl = wavelengthNm(wavelength), design = wavelengthNm(o.designWavelength);
+    const n = Number.isFinite(o.plateIndex) && o.plateIndex > 1 ? o.plateIndex : 1.5;
+    const fast = o.fastAxis || 0;
+    const u = dot(d, plateAxis(o, fast)), v = dot(d, plateAxis(o, fast + 90));
+    const sin2 = Math.min(1, u * u + v * v);
+    const a = o.opticAxis === 'fast' ? u : v;
+    const factor = (1 - a * a / (n * n)) / Math.sqrt(1 - sin2 / (n * n));
+    return {
+      angle: Math.asin(Math.sqrt(sin2)) * 180 / Math.PI,
+      retard: (o.retard || 0) * (design / wl) * factor,
+    };
+  }
+
   reg('waveplate', {
     cat: 'polar', placement: 'line', icon: '⇄', label: '波片',
     create: (p = {}) => ({
@@ -2306,13 +2431,20 @@
       p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
       retard: p.retard ?? 180,               // 相位差：180 = 半波片，90 = ¼ 波片
       fastAxis: p.fastAxis ?? 0,             // 快轴方向，°
+      designWavelength: p.designWavelength ?? 550,   // 额定相位对应的波长，nm
+      plateIndex: p.plateIndex ?? 1.5,              // 波片的等效折射率
+      opticAxis: p.opticAxis === 'fast' ? 'fast' : 'slow',
       intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
-      interact(ray, hit) {
+      interact(ray, hit, scene) {
         const d = norm(ray.dir);
         const sh = axisOnWave(this, this.fastAxis || 0, d);
         if (!sh || !ray.S) return [makeChild(hit.point, d, ray)];
-        return [makeChild(hit.point, d, ray, undefined, null,
-          polApply(ray.S, d, d, sh, muRetard(((this.retard || 0) * Math.PI) / 180)))];
+        const response = scene?.settings?.polRealistic ? waveplateResponse(this, d, ray.wavelength) : null;
+        const retard = response ? response.retard : (this.retard || 0);
+        const child = makeChild(hit.point, d, ray, undefined, null,
+          polApply(ray.S, d, d, sh, muRetard((retard * Math.PI) / 180)));
+        if (response) child.waveplate = response;
+        return [child];
       },
     }),
   });
@@ -2810,9 +2942,9 @@
       c.x = c3.x; c.y = c3.y;
     }
     if (LOUVER3_TYPES[o.type]) {
-      c.interact = (ray, hit) => (o.type === 'louver1'
-        ? louver1Interact(ray, hit, c, f.e3)
-        : louverInteract(ray, hit, c, f.e3));
+      c.interact = (ray, hit, scene) => (o.type === 'louver1'
+        ? louver1Interact(ray, hit, c, f.e3, scene)
+        : louverInteract(ray, hit, c, f.e3, scene));
     } else if (POL3_TYPES[o.type] || REFLECT3_TYPES[o.type]) {
       /* 偏振元件在 3D 里必须自己算：棱柱那条路径会把 S 摘掉（局部 2D 法线丢了面外分量），
          偏振片的 Mueller 就白算了。它们的「轴」是板面内的方向  cos(a)·t + sin(a)·e3，
@@ -3029,6 +3161,8 @@
         obj: best.obj, point: { x: point.x, y: point.y, ...((is3 || point.z !== undefined) ? { z: point.z || 0 } : {}) },
         depth: r.depth, brightness: r.brightness, S: r.S ? r.S.slice() : null,
         branch: children ? children.length : 0,
+        ...(children?.[0]?.louver ? { louver: children[0].louver } : {}),
+        ...(children?.[0]?.waveplate ? { waveplate: children[0].waveplate } : {}),
       }]);
       if (!children || children.length === 0) {
         out.push({ points: [...r.path, point], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: false, depth: r.depth, events: evs });
@@ -3372,7 +3506,7 @@
     isPrism, sweepHalf, local2d, prismInteract3, proxy3, emit3, cross3,
     REV_TYPES, REV_REFRACT, revInteract3, pathPolyline,
     louverInteract, louverTau, louverHalfAngle, louverBounceCount, louverFrame, LOUVER_RHO,
-    louver1Interact, louver1Frame,
+    louver1Interact, louver1Frame, aluminumIndex, louverReflection, waveplateResponse,
     /* 3D 下 interact 的 `this` 是临时代理壳，hit.obj 因此不等于场景里的元件。
        凡是要按元件反查命中记录的地方，先过一遍这个函数。 */
     unwrap3: (o) => (o && o.__src) || o,

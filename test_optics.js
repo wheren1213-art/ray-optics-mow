@@ -2417,5 +2417,127 @@ const dist = O.vec.dist;
     O.trace3(build(200)).truncated > 0 && O.trace3(build(200)).budget === 200);
 }
 
+/* 现实增强。用独立的平面镜路径逐次复核两种百叶。 */
+{
+  const make = (type, p) => O.TYPES[type].create(p);
+  const root = Math.sqrt(3);
+  const hit = { point: { x: 0.5, y: 0 }, normal: { x: 0, y: 1 } };
+  const ray = (S, dir = { x: 0.5, y: -root / 2 }, wavelength = 550) =>
+    ({ S, dir, wavelength, brightness: S[0], depth: 0 });
+  const on = { settings: { polRealistic: true } }, off = { settings: { polRealistic: false } };
+  const same = (a, b) => a.every((x, j) => approx(x, b[j], 1e-10));
+  const horizontal = { p1: { x: -10, y: 0 }, p2: { x: 10, y: 0 }, spacing: 1, azimuth: 0 };
+  const right = [1, 0, 0, -1], linear = [1, 0, 1, 0], natural = [1, 0, 0, 0];
+  const al = O.aluminumIndex(550);
+  check('铝光谱：550 nm 插值、边界和缺省值', approx(al.re, 1.015191782, 1e-8)
+    && approx(al.im, 6.627283, 1e-5) && O.aluminumIndex(800).im === 8.3866 && O.aluminumIndex().re === al.re);
+  const mirror = (r, normal, medium = 1.5) => {
+    const N = O.aluminumIndex(r.wavelength);
+    return O.mirrorInteract(r, { point: hit.point, normal }, { refIndex: 0,
+      metalN: N.re / medium, metalK: N.im / medium }, on)[0];
+  };
+  const X = { x: 1, y: 0 };
+  for (const type of ['louver1', 'louver']) {
+    const plate = (count, wallMedium) => make(type, { ...horizontal, thickness: count * root, wallMedium });
+    const single = plate(1).interact(ray(right), hit, on)[0];
+    check(type + '：60° 玻璃到铝，单次反射的功率与旋向', approx(single.brightness, 0.86349376568635, 1e-10)
+      && approx(single.S[3] / single.S[0], 0.803881142225, 1e-10));
+    const ideal = plate(1).interact(ray(right), hit, off)[0];
+    check(type + '：关闭增强保持 0.96 与纯圆翻转', same(ideal.S, [0.96, 0, 0, 0.96]));
+    check(type + '：直通光不变', same(plate(0.1).interact(ray(linear), hit, on)[0].S, linear));
+    let consistent = true;
+    for (const S of [right, linear, [1, 1, 0, 0], [1, -1, 0, 0], natural, [1, 0.2, 0.3, -0.4]]) {
+      for (const n of [1, 1.5]) for (const wl of [450, 550, 650]) for (const count of [1, 2, 3, 12]) {
+        let r = ray(S, undefined, wl);
+        const out = plate(count, n).interact(r, hit, on)[0], layer = out.louver.layers[0];
+        consistent &&= layer.count === count;
+        for (let j = 1; j <= count; ++j) {
+          r = mirror(r, X, n);
+          consistent &&= same(O.louverReflection(layer, j).S, r.S);
+        }
+        consistent &&= same(out.S, r.S) && dist(out.dir, r.dir) < 1e-10
+          && approx(out.bs + out.bp, out.S[0], 1e-10) && out.S[0] <= S[0] + 1e-12;
+      }
+    }
+    check(type + '：每次撞壁与逐面反射一致，含部分偏振、自然光、两种介质和三个波长', consistent);
+    const grazing = plate(1).interact(ray(right, { x: 0.1, y: -Math.sqrt(0.99) }), hit, on)[0];
+    check(type + '：窄角直通不衰减', grazing.S[0] === 1 && grazing.louver.layers[0].count === 0);
+    const src = make('singleRay', { p1: { x: -0.5, y: root }, p2: hit.point, polarization: 'circular' });
+    for (const dim3 of [false, true]) {
+      const r = O.trace({ ...on, objects: [src, plate(1)], dim3 }).rays[0];
+      check(type + (dim3 ? ' 3D' : ' 2D') + '：追迹传递增强开关并在事件里保留撞壁数',
+        same(r.S, single.S) && r.events[0].louver.layers[0].count === 1);
+    }
+  }
+  const cross = make('louver', { ...horizontal, azimuth: 45, thickness: 2 * Math.SQRT2 });
+  const normals = [norm({ x: 1, y: 0, z: 1 }), norm({ x: -1, y: 0, z: 1 })];
+  for (const sign of [1, -1]) {
+    const input = ray([1, 0.6, 0, -0.8], norm({ x: sign, y: -sign }));
+    const out = cross.interact(input, hit, on)[0];
+    const order = sign > 0 ? [1, 2] : [2, 1];
+    let expected = input;
+    for (const i of order) for (let j = 0; j < 2; ++j) expected = mirror(expected, normals[i - 1]);
+    check('正交百叶：两层各反射两次，顺序 ' + order.join(' → '),
+      out.louver.layers.every((l, j) => l.index === order[j] && l.count === 2)
+      && same(out.S, expected.S) && !same(out.S, input.S));
+  }
+  for (const type of ['louver1', 'louver']) {
+    const many = make(type, { ...horizontal, thickness: 1024 * root });
+    const dim = many.interact(ray(right), hit, on)[0];
+    check(type + '：超过 400 次仍按实际次数复乘', dim?.louver.layers[0].count === 1024
+      && dim.brightness >= 0 && dim.brightness < 1e-13);
+  }
+  // 斜壁有可能从前表面折返。增强模式合并往返后，出口与计数仍应和逐段求交一致。
+  let slabOK = true;
+  for (const blade of [-48, -11, 0, 27, 65]) for (const azimuth of [0, 17, 45]) {
+    const plate = make('louver1', { ...horizontal, blade, azimuth, thickness: 19.31 });
+    for (const a of [-62, -25, 0, 37, 70]) {
+      const d = a * Math.PI / 180, src = ray(right, { x: Math.sin(d), y: -Math.cos(d) });
+      const e3 = { x: 0, y: 0, z: 1 };
+      const ref = O.louver1Interact(src, hit, plate, e3, off)[0];
+      const out = O.louver1Interact(src, hit, plate, e3, on)[0];
+      slabOK &&= !!out && (!ref ? out.louver.layers[0].count > 400 :
+        out.louver.layers[0].count === ref.louver.layers[0].count
+        && dist(out.origin, ref.origin) < 1e-8 && dist(out.dir, ref.dir) < 1e-8);
+    }
+  }
+  check('单层百叶：斜壁往返合并前后的计数、出射方向与出射点一致', slabOK);
+
+  const qwp = make('waveplate', { ...horizontal, fastAxis: 45, retard: 90 });
+  const normal = { x: 0, y: -1 };
+  for (const wl of [450, 550, 650]) {
+    const r = ray([1, -1, 0, 0], normal, wl);
+    const delta = 90 * 550 / wl;
+    const t = qwp.interact(r, hit, on)[0], ideal = qwp.interact(r, hit, off)[0];
+    check('波片：' + wl + ' nm 法向延迟按设计波长换算，理想模式保持 90°',
+      approx(t.waveplate.retard, delta, 1e-9) && approx(t.S[3], -Math.sin(delta * Math.PI / 180), 1e-10)
+      && approx(ideal.S[3], -1, 1e-10) && approx(t.S[0], 1, 1e-12));
+  }
+  const oblique = ray(linear);
+  const expectedCos = Math.sqrt(1 - 0.25 / 2.25);
+  for (const opticAxis of ['slow', 'fast']) {
+    const p = make('waveplate', { ...horizontal, retard: 90, fastAxis: 0, opticAxis });
+    const v = p.interact(oblique, hit, on)[0];
+    const delta = 90 * (opticAxis === 'fast' ? expectedCos : 1 / expectedCos);
+    check('波片：30° 斜入射，晶体光轴 ' + opticAxis, approx(v.waveplate.angle, 30, 1e-10)
+      && approx(v.waveplate.retard, delta, 1e-10) && approx(v.S[3], -Math.sin(delta * Math.PI / 180), 1e-10));
+  }
+  const custom = make('waveplate', { ...horizontal, designWavelength: 630, plateIndex: 1.7, retard: 90 });
+  const obs = O.waveplateResponse(custom, oblique.dir, 630);
+  check('波片：自设设计波长与片内折射率生效', approx(obs.retard, 90 / Math.sqrt(1 - 0.25 / 1.7 ** 2), 1e-9));
+  const invalid = make('waveplate', { ...horizontal, designWavelength: 0, plateIndex: 0, retard: 90 });
+  check('波片：旧场景缺省值和无效折射率不会产生非数', Number.isFinite(
+    O.waveplateResponse(invalid, { x: 1, y: 0 }, 0).retard));
+  const source = make('singleRay', { p1: { x: 0, y: 12 }, p2: { x: 0, y: 1 }, wavelength: 450, polarization: 's' });
+  for (const dim3 of [false, true]) {
+    const trace = (s) => O.trace({ objects: [source, qwp], settings: { defaultWavelength: 550,
+      polRealistic: true, polColor: true, ...s }, dim3 }).rays[0];
+    const bySource = trace({ sourceWavelengths: true }), byDefault = trace({}), old = trace({ polRealistic: false, sourceWavelengths: true });
+    check('波片：偏振着色可单独读取源波长，' + (dim3 ? '3D' : '2D'),
+      bySource.wavelength === 450 && approx(bySource.events[0].waveplate.retard, 110, 1e-9)
+      && byDefault.wavelength === 550 && old.wavelength === 550 && !old.events[0].waveplate);
+  }
+}
+
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
 process.exit(fail ? 1 : 0);

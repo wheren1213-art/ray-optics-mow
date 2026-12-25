@@ -133,7 +133,7 @@ for (const id of ['hint', 'stat', 'props', 'rayPanel', 'tools', 'rayDensity', 'r
   'restoreBar', 'restoreNote', 'restoreYes', 'restoreNo',
   'viewMode', 'obsBox', 'obsX', 'obsY', 'obsR', 'emit3d', 'emit3dRow',
   'themeSel', 'correctBrightness', 'colorMode', 'colorModeRow', 'polColor', 'polLegendRow',
-  'polRealistic', 'polRealNote']) {
+  'polRealistic', 'polRealNote', 'sourceWaveRow', 'sourceWavelengths']) {
   byId[id] = new MockEl('div');
 }
 byId['canvas'] = canvas;
@@ -3002,6 +3002,69 @@ function panelButton(text) {
 
   resetScene([]);
   byId['demoBtn'].onclick();
+}
+
+/* 28. 现实增强：两种百叶、波片与光线探测器 */
+{
+  const T = app.TYPES, settings = st.settings, cb = byId.polRealistic;
+  const toggle = (value) => { cb.checked = value; cb.onchange({ target: cb }); };
+  settings.simulateColors = false; settings.polColor = true; settings.defaultWavelength = 550;
+  toggle(false);
+  const q = T.waveplate.create({ retard: 90, fastAxis: 45 });
+  resetScene([q]); app.select(q); app.renderProps();
+  check('增强面板：旧场景波片默认沿慢轴，理想模式隐藏额外参数',
+    q.designWavelength === 550 && q.plateIndex === 1.5 && q.opticAxis === 'slow' && !rowInput('设计波长(nm)'));
+  toggle(true);
+  const design = rowInput('设计波长(nm)'), index = rowInput('波片等效 n'), axis = rowInput('晶体光轴');
+  check('增强面板：可调设计波长、介质折射率、晶体光轴', !!design && !!index && !!axis);
+  if (design && index && axis) {
+    design.value = '630'; design.oninput();
+    index.value = '1.65'; index.oninput();
+    axis.value = 'fast'; axis.onchange();
+    const saved = app.rehydrate(JSON.parse(JSON.stringify(q)));
+    check('增强面板：保存加载后保留波片参数',
+      saved.designWavelength === 630 && saved.plateIndex === 1.65 && saved.opticAxis === 'fast');
+  }
+  for (const type of ['louver', 'louver1']) {
+    const plate = T[type].create();
+    resetScene([plate]); app.select(plate); app.renderProps();
+    const medium = rowInput('壁前介质 n');
+    check(type + '：铝壁入射介质默认 1.5', !!medium && Number(medium.value) === 1.5);
+    if (medium) {
+      medium.value = '1'; medium.oninput();
+      check(type + '：可改成空气入射', app.rehydrate(JSON.parse(JSON.stringify(plate))).wallMedium === 1);
+    }
+    toggle(false);
+    check(type + '：取消增强后隐藏介质参数', !rowInput('壁前介质 n'));
+    toggle(true);
+  }
+  const src = T.singleRay.create({ p1: { x: -150, y: 0 }, p2: { x: -120, y: 0 }, wavelength: 450, polarization: 's' });
+  resetScene([src, T.waveplate.create({ retard: 90, fastAxis: 45 })]);
+  const pose = { z: 3, tiltX: -11, tiltY: 24, spin: 9 };
+  const tilted = Object.assign(T.waveplate.create({ retard: 90, fastAxis: 45 }), pose);
+  const reloaded = app.rehydrate(JSON.parse(JSON.stringify(tilted)));
+  const through = o => app.O.trace({ objects: [src, o], settings, dim3: true }).rays[0].events[0]?.waveplate;
+  const a = through(tilted), b = through(reloaded);
+  check('增强面板：波片重载保留三维姿态、入射角与延迟', a?.angle > 1 && a.angle === b?.angle
+    && a.retard === b.retard && Object.keys(pose).every(k => reloaded[k] === pose[k]));
+  const sw = byId.sourceWavelengths;
+  sw.checked = true; sw.onchange({ target: sw });
+  app.selectRay(0);
+  check('增强面板：偏振着色下单独选择光源波长，探测器显示 110° 延迟',
+    settings.polColor && byId.defWave.disabled && /110\.000°/.test(byId.rayPanel.innerHTML));
+  sw.checked = false; sw.onchange({ target: sw });
+  check('增强面板：无损波片亮度不变时仍能更新探测器的延迟',
+    !byId.defWave.disabled && /90\.000°/.test(byId.rayPanel.innerHTML));
+  app.clearRaySel(false);
+  resetScene([T.singleRay.create({ p1: { x: -0.5, y: Math.sqrt(3) }, p2: { x: 0.5, y: 0 }, polarization: 'circular' }),
+    T.louver.create({ p1: { x: -10, y: 0 }, p2: { x: 10, y: 0 }, thickness: 2 * Math.sqrt(3), spacing: 1, azimuth: 0 })]);
+  app.selectRay(0);
+  check('增强面板：显示分层撞壁数、壁面角和逐次偏振', /反射 2 次/.test(byId.rayPanel.innerHTML)
+    && /壁面入射 60\.00°/.test(byId.rayPanel.innerHTML) && /逐次反射后的偏振/.test(byId.rayPanel.innerHTML));
+  app.clearRaySel(false);
+  toggle(false);
+  settings.polColor = false;
+  resetScene([]);
 }
 
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);

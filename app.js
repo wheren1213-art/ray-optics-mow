@@ -29,6 +29,7 @@
          改用复折射率 N = n + i k 的菲涅耳反射系数 —— rs、rp 随入射角变化且带相位差，
          斜入射时 s/p 分量不再等幅，圆偏振反射后会变成椭圆；关闭时保持理想镜行为。 */
       polRealistic: false,
+      sourceWavelengths: false,  // 增强模式可独立读取各光源波长，仍按偏振显示颜色
       // 正确亮度：颜色累加走浮点光层（加法混合 + 色调映射），而不是逐条 alpha 叠加。
       // 关闭时 colorMode 恒为 'default'，用 8 位画布叠加。
       correctBrightness: false,
@@ -247,6 +248,10 @@
     { k: 'polHand', t: 'select', label: '旋向', options: [{ v: 'right', label: '右旋' }, { v: 'left', label: '左旋' }] },
   ];
 
+  const WALL_MEDIUM = {
+    k: 'wallMedium', t: 'num', min: 1, max: 4, step: 0.01, label: '壁前介质 n', realisticOnly: true,
+    tip: '光撞到铝层前所在介质的折射率。玻璃可先取 1.50，空气取 1.00。只影响壁面反射。'
+  };
   const SCHEMA = {
     singleRay: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)', colorOnly: true }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
     pointSource: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'spread', t: 'num', min: 1, max: 360, step: 1, label: '发散角(°)' }, { k: 'rot', t: 'num', min: -360, max: 360, step: 1, label: '旋转角(°)' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
@@ -285,13 +290,15 @@
     ],
     customGlass: [{ k: 'eqn', t: 'code', label: '方程 y = f(x)', tip: 'x∈[-1,1]，y 以半弦长为单位；曲线与弦围成玻璃' }, { k: 'sampleStep', t: 'num', min: 0.5, max: 40, step: 0.5, label: '采样步长(px)' }, { k: 'refIndex', t: 'num', min: 0.5, max: 2.5, step: 0.01, label: '折射率 n' }, { k: 'cauchyB', t: 'num', min: 0, max: 0.02, step: 0.0001, label: 'Cauchy B(μm²)', colorOnly: true }, { k: 'partialReflect', t: 'bool', label: '部分反射(Fresnel)' }],
     // 正交百叶 / 单层百叶：真实判定不是"光锥内外"，而是通道内镜面弹跳的奇偶与次数。
-    // 面板只给几何参数；透光情况看画布上的标注与光线本身。
+    // 保留原几何参数，增强模式下可指定铝层入射侧介质。
     louver: [
+      WALL_MEDIUM,
       { k: 'thickness', t: 'num', min: 0.01, max: 200, step: 0.01, label: '单层厚度' },
       { k: 'spacing', t: 'num', min: 0.01, max: 200, step: 0.01, label: '反光条间距' },
       { k: 'azimuth', t: 'num', min: -90, max: 90, step: 1, label: '百叶方位(°)', tip: '两层一起绕板面法线转（即"沿 z 轴"转）：0° = 一层沿板长、一层沿纵深；45° = 两层对称斜跨板面（方口的对角线对着板长，透光窗放宽 √2 倍）；90° = 与 0° 等价（两层互换）。侧视里只有投影：方位居中时两族条都看得见，转到 0°/90° 时其中一族排进纵深里、只剩另一族。' },
     ],
     louver1: [
+      WALL_MEDIUM,
       { k: 'thickness', t: 'num', min: 0.01, max: 200, step: 0.01, label: '单层厚度' },
       { k: 'spacing', t: 'num', min: 0.01, max: 200, step: 0.01, label: '反光条间距' },
       { k: 'blade', t: 'num', min: -80, max: 80, step: 1, label: '叶片倾角(°)', tip: '侧视方向的倾斜：叶片从板法线偏开这个角，剖面里直接看得见。0° = 叶片垂直于板面。' },
@@ -332,6 +339,11 @@
     waveplate: [
       { k: 'retard', t: 'num', min: 0, max: 360, step: 1, label: '相位差(°)', tip: '180° = 半波片（线偏振绕快轴翻到镜像方向、圆偏振翻转手性），90° = 四分之一波片（线偏振变圆偏振）。' },
       { k: 'fastAxis', t: 'num', min: -180, max: 180, step: 1, label: '快轴(°)', tip: '0° = 沿板长，90° = 沿纵深。' },
+      { k: 'designWavelength', t: 'num', min: 250, max: 2500, step: 1, realisticOnly: true, label: '设计波长(nm)', tip: '相位差对应的正入射波长。请按波片规格填写。' },
+      { k: 'plateIndex', t: 'num', min: 1.01, max: 4, step: 0.01, realisticOnly: true, label: '波片等效 n', tip: '用于计算波片斜入射延迟的平均折射率。' },
+      { k: 'opticAxis', t: 'select', realisticOnly: true, label: '晶体光轴', options: [
+        { v: 'slow', label: '沿慢轴（正单轴）' }, { v: 'fast', label: '沿快轴（负单轴）' },
+      ], tip: '晶体光轴的位置决定斜入射延迟如何随方位改变，不改变上方设置的快轴角。' },
     ],
     textLabel: [
       { k: 'text', t: 'text', label: '文本' },
@@ -2673,6 +2685,41 @@
     if (h && h.tagName && String(h.tagName).toLowerCase() === 'h3') h.style.display = v ? '' : 'none';
   }
 
+  function wallReading(layer, j) {
+    const { S } = O.louverReflection(layer, j);
+    const unit = S[0] > 0 ? S.slice(1).map(v => (v / S[0]).toFixed(3)).join(' / ') : '—';
+    return '第 ' + j + ' 次后 · ' + polSummary(S).text + ' · 归一化 S₁ / S₂ / S₃ = ' + unit;
+  }
+
+  function rayOpticsDetails(ev, i) {
+    if (ev.waveplate) {
+      return '<div class="evm">入射角 ' + ev.waveplate.angle.toFixed(2)
+        + '° · 实际延迟 <b>' + ev.waveplate.retard.toFixed(3) + '°</b></div>';
+    }
+    if (!ev.louver) return '';
+    const layers = ev.louver.layers;
+    const count = layers.reduce((sum, l) => sum + l.count, 0);
+    const perLayer = layers.map(l => '第' + l.index + '层 ' + l.count).join(' → ');
+    let html = '<div class="evm"><b>反射 ' + count + ' 次</b>' + (layers.length > 1 ? ' · ' + perLayer : '') + '</div>';
+    layers.forEach((layer, k) => {
+      if (!layer.rs || !layer.count) return;  // 直通或理想模式
+      const { rs, rp } = layer;
+      const phase = Math.atan2(rs.im * rp.re - rs.re * rp.im, rs.re * rp.re + rs.im * rp.im) * 180 / Math.PI;
+      const label = (layers.length > 1 ? '第' + layer.index + '层 · ' : '') + '壁面入射 ' + layer.angle.toFixed(2) + '°';
+      html += '<div class="evm">' + label + ' · 相位差 ' + phase.toFixed(2) + '°</div>';
+      if (layer.count === 1) {
+        html += '<div class="evm">' + escHtml(wallReading(layer, 1)) + '</div>';
+      } else {
+        html += '<details class="ray-wall" data-wall="true" title="查看各次撞壁后的偏振">'
+          + '<summary>逐次反射后的偏振（' + layer.count + ' 次）</summary>'
+          + '<input type="range" aria-label="第' + layer.index + '层反射序号" min="1" max="' + layer.count
+          + '" value="' + layer.count + '" data-event="' + i + '" data-layer="' + k + '">'
+          + '<output>' + escHtml(wallReading(layer, layer.count)) + '</output></details>';
+      }
+    });
+    return html;
+  }
+
   function renderRayPanel() {
     const el = document.getElementById('rayPanel');
     if (!el) return;
@@ -2687,7 +2734,9 @@
     }
     const sel = state.raySel;
     const evs = r.events || [];
-    const key = `${sel.index}|${sel.src}|${sel.idx}|${evs.length}|${r.brightness}`;
+    // 无损波片即使亮度相等，改波长或切换模型也会改变偏振读数。
+    const key = JSON.stringify([sel.index, sel.src, sel.idx, r.brightness, r.wavelength, r.S,
+      evs.map(ev => [ev.S, ev.waveplate, ev.louver])]);
     if (key === rayPanelKey && el.innerHTML) return;
 
     const b0 = r.b0 > 0 ? r.b0 : r.brightness;
@@ -2719,6 +2768,7 @@
           + `<div class="evm">命中点 <b>${escHtml(fmtPoint(ev.point))}</b>`
           + ` · 入射亮度 <b>${(ev.brightness || 0).toFixed(4)}</b>（${(relEv * 100).toFixed(1)}%）</div>`
           + `<div class="evm">入射偏振 <span class="poldot" style="background:rgb(${ps.rgb.join(',')})"></span>${escHtml(ps.text)}</div>`
+          + rayOpticsDetails(ev, i)
           + `</div>`;
       });
       html += '</div>';
@@ -2742,10 +2792,17 @@
     rayPanelObjs = evs.map(ev => ev.obj);
     if (!el._rayBound) {
       el._rayBound = true;
+      el.oninput = e => {
+        const t = e.target, data = t.dataset;
+        if (!data || data.layer === undefined) return;
+        const layer = selectedRay()?.events[data.event]?.louver?.layers[data.layer];
+        if (layer) t.nextElementSibling.textContent = wallReading(layer, Number(t.value));
+      };
       el.onclick = (e) => {
         let node = e.target;
         while (node && node !== el) {
           const ds = node.dataset || {};
+          if (ds.wall) return;
           if (ds.act === 'clearRay') { clearRaySel(true); return; }
           if (ds.ev !== undefined && ds.ev !== '') {
             const obj = rayPanelObjs[Number(ds.ev)];
@@ -3363,7 +3420,7 @@
       state.settings.cutoff, state.settings.simulateColors,
       state.settings.defaultWavelength, state.settings.maxDepth,
       state.settings.emit3d, state.settings.maxRays,
-      state.settings.polRealistic,
+      state.settings.polRealistic, state.settings.sourceWavelengths,
     ]);
     if (trace3Key !== key || !trace3Res) {
       trace3Res = O.trace3({ objects: state.objects, settings: state.settings, scope: state.scope });
@@ -3667,6 +3724,8 @@
     if (!o) return null;
     if (d.name) o.name = d.name;
     if (d.locked) o.locked = true;
+    // 姿态属于所有元件共用的几何信息。漏掉这些值会令重载后波片和铝壁的入射角归零或改变。
+    for (const k of ['z', 'tiltX', 'tiltY', 'spin']) if (Number.isFinite(d[k])) o[k] = d[k];
     if (d._expr) o._expr = JSON.parse(JSON.stringify(d._expr));
     return o;
   }
@@ -3989,6 +4048,14 @@
     /* 正交百叶：说清三件事 —— 判定用的是「深宽比」、方位角转了哪一层、
        以及 2D 是投影而不是真实截面。具体角度不写成固定文本：编辑器里的数值改了
        面板不会重建，写死的数字会过期；画布上悬停/选中时标的 ±x° 是每次重绘实时算的。 */
+    if (state.settings.polRealistic && ['louver', 'louver1', 'waveplate'].includes(o.type)) {
+      const tip = document.createElement('div');
+      tip.className = 'phint';
+      tip.textContent = o.type === 'waveplate'
+        ? '零级单轴波片近似。相位差为设计波长下的正入射值，实际延迟还取决于光线波长、入射角和方位。用光线探测器查看逐条延迟。'
+        : '铝壁按光线波长与壁面角计算复反射系数。壁前介质 n 只用于反射，暂不计算玻璃进出面的折射。用光线探测器查看每次反射后的偏振。';
+      panel.appendChild(tip);
+    }
     if (o.type === 'louver') {
       const tip = document.createElement('div');
       tip.className = 'phint';
@@ -3996,7 +4063,7 @@
         + '光在通道里反射若干次后从背面出去——沿板法线的分量不变，横向每撞一次翻一次符号，'
         + '所以出射方向是入射方向的镜像，板后因此能生成对称的实像。'
         + '0 次反射直穿的窗口半角 = atan(间距/厚度)（板端标注）；越斜撞得越多，'
-        + '每撞一次亮度乘一次镜面反射率 0.96，掠射光撞几十次自然就暗掉了。'
+        + (state.settings.polRealistic ? '同层偶数次反射也会累积相位。' : '每次反射的功率乘以 0.96。')
         + '方位角把两层一起绕板面法线转：0° 时一层管壁沿板长、一层沿纵深；'
         + '45°（默认）时两层对称斜跨板面，方口的对角线对着板长，0 次反射窗从 ±5.7° 放宽到 ±8°；'
         + '90° 与 0° 等价（两层互换）。2D 是侧视投影，只有方位居中时两族条都看得见；'
@@ -4017,7 +4084,7 @@
         + '「叶片方位」是绕板面法线转，也就是把叶片从沿板长一排倒向沿纵深一排——'
         + '侧视里完全看不出变化（0° 时等价于正交百叶的单层），'
         + '转得越多投影间距越大、越不挡光，90° 时侧视里等于透明，要切到 3D 才见得着。'
-        + '光在叶片之间真实地弹跳：每撞一次翻一次横向分量、亮度乘 0.96，'
+        + (state.settings.polRealistic ? '每次反射都更新偏振和功率，' : '每次反射的功率乘以 0.96，')
         + '从入射面拐出去的算被挡回。方位不为 0 时部分反射会把光带出 2D 平面，'
         + '此时侧视只是板长方向上的投影，精确的截面要看 3D。';
       panel.appendChild(tip);
@@ -4247,11 +4314,19 @@
     if (pc) pc.checked = !!state.settings.polColor;
     const pr = document.getElementById('polRealistic');
     if (pr) pr.checked = !!state.settings.polRealistic;
+    const perSource = state.settings.simulateColors || (state.settings.polRealistic && state.settings.sourceWavelengths);
+    const sourceRow = document.getElementById('sourceWaveRow');
+    if (sourceRow) sourceRow.style.display = state.settings.polRealistic && !state.settings.simulateColors ? '' : 'none';
+    const bySource = document.getElementById('sourceWavelengths');
+    if (bySource) bySource.checked = !!state.settings.sourceWavelengths;
+    const defWave = document.getElementById('defWave');
+    if (defWave) defWave.disabled = !!perSource;
     const prn = document.getElementById('polRealNote');
     if (prn) {
       prn.style.display = state.settings.polRealistic ? '' : 'none';
       prn.textContent = state.settings.polRealistic
-        ? '现实增强已开启：金属平面镜按真实金属 n+ik 的菲涅耳反射计算，斜入射时 s/p 分量随角度变化，圆偏振反射会变椭圆。'
+        ? '现实增强已开启。金属平面镜和百叶铝壁使用复数菲涅耳反射，波片延迟随波长和角度变化。'
+          + (perSource ? '当前采用各光源的波长。' : '当前统一采用下方的默认波长。')
         : '';
     }
     const lg = document.getElementById('polLegendRow');
@@ -4275,12 +4350,18 @@
       if (s.polColor) s.simulateColors = false;
       syncColorControls(); render();
     };
+    const bySource = document.getElementById('sourceWavelengths');
+    if (bySource) bySource.onchange = e => {
+      s.sourceWavelengths = !!e.target.checked;
+      syncColorControls();
+      render();
+    };
     const prEl = document.getElementById('polRealistic');
     if (prEl) prEl.onchange = e => {
       s.polRealistic = !!e.target.checked;
       trace3Res = null;                 // 3D 追踪缓存里带着旧反射系数，必须作废
       syncColorControls();
-      renderProps();                    // 平面镜属性里的金属 n/k 与说明随开关显隐
+      renderProps();                    // 平面镜、百叶与波片的增强参数随开关显隐
       render();
     };
     document.getElementById('defWave').oninput = e => { s.defaultWavelength = parseFloat(e.target.value); document.getElementById('dwv').textContent = s.defaultWavelength; render(); };
@@ -4448,7 +4529,7 @@
     const data = pendingRestore.data;
     try {
       state.objects = (data.objects || []).map(o => rehydrate(o)).filter(Boolean);
-      if (data.settings) Object.assign(state.settings, data.settings);
+      if (data.settings) Object.assign(state.settings, { sourceWavelengths: false }, data.settings);
       if (data.cam) state.cam = data.cam;
       state.hover = null; state.selection = []; state.selected = null;
       state.pending = null; state.drag = null; state.box = null;
@@ -4494,7 +4575,7 @@
         const data = JSON.parse(r.result);
         // JSON 不保存函数：按 type 用 create() 重建，恢复 emit/intersect/interact 方法
         state.objects = (data.objects || []).map(o => rehydrate(o)).filter(Boolean);
-        if (data.settings) Object.assign(state.settings, data.settings);
+        if (data.settings) Object.assign(state.settings, { sourceWavelengths: false }, data.settings);
         if (data.cam) state.cam = data.cam;
         state.hover = null; state.selection = []; state.selected = null;
         pushHistory();
