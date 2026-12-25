@@ -2332,6 +2332,19 @@ function panelButton(text) {
     const t180 = paint(W1({ retard: 180 }), true).filter((x) => x.op === 'text').map((x) => x.s).join('|');
     const t90 = paint(W1({ retard: 90 }), true).filter((x) => x.op === 'text').map((x) => x.s).join('|');
     check('形态·波片: 相位差 180/90 分别标成 λ/2 与 λ/4', /λ\/2/.test(t180) && /λ\/4/.test(t90), t180 + ' || ' + t90);
+    const tOut = paint(W1({ retard: 90, fastAxis: 45 }), true).filter((x) => x.op === 'text').map((x) => x.s).join('|');
+    const tIn = paint(W1({ retard: 90, fastAxis: -45 }), true).filter((x) => x.op === 'text').map((x) => x.s).join('|');
+    const tFlat = paint(W1({ retard: 90, fastAxis: 0 }), true).filter((x) => x.op === 'text').map((x) => x.s).join('|');
+    check('形态·波片: 快轴斜出纸面时标注朝外/朝里（45° 朝外、−45° 朝里、0° 不标）',
+      /快轴 45°（朝外）/.test(tOut) && /快轴 -45°（朝里）/.test(tIn) && /快轴 0°/.test(tFlat) && !/朝外|朝里/.test(tFlat),
+      tOut + ' || ' + tIn + ' || ' + tFlat);
+  }
+  {
+    const smR = app.polSummary([1, 0, 0, -1]), smL = app.polSummary([1, 0, 0, 1]);
+    check('旋向文案: 右旋 S3<0、左旋 S3>0（与色相一致）',
+      /右旋圆偏振/.test(smR.text) && /左旋圆偏振/.test(smL.text)
+      && smR.rgb.join() === '0,214,170' && smL.rgb.join() === '255,178,34',
+      smR.text + ' | ' + smL.text);
   }
 
   /* ---- 面板 ---- */
@@ -2697,8 +2710,8 @@ function panelButton(text) {
     `right=${arcR && arcR.ccw} left=${arcL && arcL.ccw}`);
 
   const A = app.w2s({ x: -100, y: 0 }), B = app.w2s({ x: 100, y: 0 });
-  const aR = rec(() => app.drawRayHandArrow(A, B, [1, 0, 0, 1], 1));
-  const aL = rec(() => app.drawRayHandArrow(A, B, [1, 0, 0, -1], 1));
+  const aR = rec(() => app.drawRayHandArrow(A, B, [1, 0, 0, -1], 1));   // 右旋 S3<0
+  const aL = rec(() => app.drawRayHandArrow(A, B, [1, 0, 0, 1], 1));    // 左旋 S3>0
   const aLin = rec(() => app.drawRayHandArrow(A, B, [1, 1, 0, 0], 1));
   check('旋向箭头: 右旋顺时针、左旋逆时针、线偏振不画',
     aR.some((x) => x.op === 'arc' && x.ccw === false) &&
@@ -2715,24 +2728,24 @@ function panelButton(text) {
   const cp = st.objects.find((o) => o.type === 'circularPolarizer');
   const det = st.objects.find((o) => o.type === 'detector');
   check('圆偏振示例: 一键载入起偏→¼波片→圆检偏→探测器，并打开偏振着色',
-    st.objects.length === 5 && !!cp && !!det && cp.hand === 'right' &&
+    st.objects.length === 5 && !!cp && !!det && cp.hand === 'left' &&
     st.objects.some((o) => o.type === 'waveplate' && o.retard === 90 && o.fastAxis === 45) &&
     st.settings.polColor === true,
     `元件=${st.objects.length} 圆检偏=${cp && cp.hand} 着色=${st.settings.polColor}`);
 
   const passOps = rec(() => { app.setSelection([det]); app.render(); });
   const hasCircArrow = (list, ccw) => list.some((x, i) => x.op === 'arc' && x.r === 5.5 && x.ccw === ccw);
-  const hasCyan = passOps.some((x) => x.op === 'stroke' && /0,214,170/.test(x.style));
-  check('圆偏振示例: 同旋向全通（P=1），青绿光线带右旋箭头',
-    Math.abs(detPower() - 1) < 1e-3 && hasCircArrow(passOps, false) && hasCyan,
-    `P=${detPower()} 箭头=${passOps.filter((x) => x.op === 'arc' && x.r === 5.5).length} 青绿=${hasCyan}`);
+  const hasAmber = passOps.some((x) => x.op === 'stroke' && /255,178,34/.test(x.style));
+  check('圆偏振示例: 同旋向全通（P=1），琥珀光线带左旋箭头',
+    Math.abs(detPower() - 1) < 1e-3 && hasCircArrow(passOps, true) && hasAmber,
+    `P=${detPower()} 箭头=${passOps.filter((x) => x.op === 'arc' && x.r === 5.5).length} 琥珀=${hasAmber}`);
 
-  cp.hand = 'left';
+  cp.hand = 'right';
   app.pushHistory();
   const blockOps = rec(() => { app.setSelection([det]); app.render(); });
-  check('圆偏振示例: 切到反旋向即消光（P=0），检偏器前仍为右旋圆偏振',
-    Math.abs(detPower()) < 1e-3 && hasCircArrow(blockOps, false) &&
-    blockOps.some((x) => x.op === 'stroke' && /0,214,170/.test(x.style)),
+  check('圆偏振示例: 切到反旋向即消光（P=0），检偏器前仍为左旋圆偏振',
+    Math.abs(detPower()) < 1e-3 && hasCircArrow(blockOps, true) &&
+    blockOps.some((x) => x.op === 'stroke' && /255,178,34/.test(x.style)),
     `P=${detPower()} 箭头=${blockOps.filter((x) => x.op === 'arc' && x.r === 5.5).length}`);
 
   /* ---- CLC 圆偏振片：绘制、属性面板、反射示例 ---- */

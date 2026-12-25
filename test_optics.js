@@ -1623,8 +1623,8 @@ const dist = O.vec.dist;
   // ---- 30.7 圆偏振过半波片：手性翻转 ----
   {
     const r = chain([W({ retard: 180, fastAxis: 0 })], { brightness: 1, polarization: 'circular', polHand: 'right' });
-    check('波片: 右旋圆偏振过半波片翻成左旋（S3 反号）',
-      approx(r.S[3] / r.S[0], -1, 1e-9), (r.S[3] / r.S[0]).toFixed(4));
+    check('波片: 右旋圆偏振过半波片翻成左旋（S3 由 −1 变 +1）',
+      approx(r.S[3] / r.S[0], 1, 1e-9), (r.S[3] / r.S[0]).toFixed(4));
   }
 
   // ---- 30.10 圆偏振片（圆检偏器）：同旋向全通、反旋向消光、线偏振减半 ----
@@ -1637,36 +1637,53 @@ const dist = O.vec.dist;
     const rr = chain([C({ hand: 'right' })], right);
     const rl = chain([C({ hand: 'left' })], right);
     check('圆偏振片: 右旋片全通右旋、反旋向全灭',
-      approx(rr.brightness, 1, 1e-9) && approx(rr.S[3] / rr.S[0], 1, 1e-9) &&
+      approx(rr.brightness, 1, 1e-9) && approx(rr.S[3] / rr.S[0], -1, 1e-9) &&
       approx(rl.brightness, 0, 1e-9),
       `同旋向 ${rr.brightness.toFixed(4)} · 反旋向 ${rl.brightness.toFixed(4)}`);
 
     const lr = chain([C({ hand: 'right' })], left);
     const ll = chain([C({ hand: 'left' })], left);
     check('圆偏振片: 左旋片全通左旋、右旋全灭',
-      approx(ll.brightness, 1, 1e-9) && approx(ll.S[3] / ll.S[0], -1, 1e-9) &&
+      approx(ll.brightness, 1, 1e-9) && approx(ll.S[3] / ll.S[0], 1, 1e-9) &&
       approx(lr.brightness, 0, 1e-9),
       `同旋向 ${ll.brightness.toFixed(4)} · 反旋向 ${lr.brightness.toFixed(4)}`);
 
     const lin = chain([C({ hand: 'right' })], { brightness: 1, polarization: 'p' });
     const unp = chain([C({ hand: 'right' })], { brightness: 1, polarization: 'unpolarized' });
     check('圆偏振片: 线偏振与自然光透过一半并变成右旋圆偏振',
-      approx(lin.brightness, 0.5, 1e-9) && approx(lin.S[3] / lin.S[0], 1, 1e-9) &&
-      approx(unp.brightness, 0.5, 1e-9) && approx(unp.S[3] / unp.S[0], 1, 1e-9),
+      approx(lin.brightness, 0.5, 1e-9) && approx(lin.S[3] / lin.S[0], -1, 1e-9) &&
+      approx(unp.brightness, 0.5, 1e-9) && approx(unp.S[3] / unp.S[0], -1, 1e-9),
       `线偏振 ${lin.brightness.toFixed(4)} · 自然光 ${unp.brightness.toFixed(4)}`);
 
     const leak = chain([C({ hand: 'right', transmission: 0.8, extinction: 0.01 })], left);
     check('圆偏振片: 透过率与漏光比按要求衰减',
       approx(leak.brightness, 0.008, 1e-9), leak.brightness.toFixed(5));
 
-    // 完整闭环：0° 线偏振 → λ/4 波片(快轴 45°) → 圆检偏器选旋向
+    // 完整闭环：0° 线偏振 → λ/4 波片(快轴 45° 朝外) → 左旋圆偏振 → 左旋圆检偏器全通
     const PP = P({ p1: { x: -120, y: -100 }, p2: { x: -120, y: 100 }, axis: 0, extinction: 0 });
     const QW = W({ retard: 90, fastAxis: 45 });
-    const passage = chain([PP, QW, C({ hand: 'right' })], { brightness: 1, polarization: 'p' });
-    const blocked = chain([PP, QW, C({ hand: 'left' })], { brightness: 1, polarization: 'p' });
+    const passage = chain([PP, QW, C({ hand: 'left' })], { brightness: 1, polarization: 'p' });
+    const blocked = chain([PP, QW, C({ hand: 'right' })], { brightness: 1, polarization: 'p' });
     check('圆偏振闭环: 起偏 → ¼ 波片 → 同旋向全通 / 反旋向全灭',
       approx(passage.brightness, 1, 1e-9) && approx(blocked.brightness, 0, 1e-9),
       `同旋向 ${passage.brightness.toFixed(4)} · 反旋向 ${blocked.brightness.toFixed(4)}`);
+  }
+
+  // ---- 30.10b 旋向约定（标准光学：迎着光看顺时针＝右旋）：s/p 过 λ/4 快轴 45°（朝外）----
+  {
+    // 竖直波片（板长沿 +y）快轴 45° = 板长 +y 与纵深 +z（朝观察者）的角平分线
+    const sRay = chain([W({ retard: 90, fastAxis: 45 })], { brightness: 1, polarization: 's' });
+    const pRay = chain([W({ retard: 90, fastAxis: 45 })], { brightness: 1, polarization: 'p' });
+    check('旋向约定: s 线偏振（⊥纸面）过 λ/4 快轴 45°（朝外）→ 右旋（S3<0）',
+      approx(sRay.S[3] / sRay.S[0], -1, 1e-9), (sRay.S[3] / sRay.S[0]).toFixed(4));
+    check('旋向约定: p 线偏振（面内）过 λ/4 快轴 45°（朝外）→ 左旋（S3>0）',
+      approx(pRay.S[3] / pRay.S[0], 1, 1e-9), (pRay.S[3] / pRay.S[0]).toFixed(4));
+    const rightC = chain([], { brightness: 1, polarization: 'circular', polHand: 'right' });
+    const leftC = chain([], { brightness: 1, polarization: 'circular', polHand: 'left' });
+    check('旋向约定: 右旋光源 S3<0、左旋光源 S3>0，polColorOf.hand 与之一致',
+      approx(rightC.S[3] / rightC.S[0], -1, 1e-9) && approx(leftC.S[3] / leftC.S[0], 1, 1e-9) &&
+      O.polColorOf(rightC.S).hand === 'right' && O.polColorOf(leftC.S).hand === 'left',
+      `右 ${O.polColorOf(rightC.S).hand} / 左 ${O.polColorOf(leftC.S).hand}`);
   }
 
   // ---- 30.11 CLC 圆偏振片：带内同旋向反射且保持旋向、反旋向透射、带外全透 ----
@@ -1693,16 +1710,16 @@ const dist = O.vec.dist;
 
     const rr = ends([CLC({ hand: 'right' })], { polHand: 'right' });
     const refl = rr.find((q) => q.dir < 0), trans = rr.find((q) => q.dir > 0);
-    check('CLC 带内同旋向: 反射光保持右旋（S3>0）且功率≈R，透射≈1−R',
+    check('CLC 带内同旋向: 反射光保持右旋（S3<0）且功率≈R，透射≈1−R',
       !!refl && !!trans && approx(refl.b, b.R, 1e-9) &&
-      approx(refl.S[3] / refl.S[0], 1, 1e-9) && approx(trans.b, 1 - b.R, 1e-9) &&
-      approx(trans.S[3] / trans.S[0], 1, 1e-9),
+      approx(refl.S[3] / refl.S[0], -1, 1e-9) && approx(trans.b, 1 - b.R, 1e-9) &&
+      approx(trans.S[3] / trans.S[0], -1, 1e-9),
       `反射=${refl && refl.b.toFixed(6)} S3/S0=${refl && (refl.S[3] / refl.S[0]).toFixed(4)} 透射=${trans && trans.b.toFixed(6)}`);
 
     const rl = ends([CLC({ hand: 'right' })], { polHand: 'left' });
     check('CLC 带内反旋向: 全部透射且保持左旋，无反射支路',
       rl.length === 1 && rl[0].dir > 0 && approx(rl[0].b, 1, 1e-9) &&
-      approx(rl[0].S[3] / rl[0].S[0], -1, 1e-9),
+      approx(rl[0].S[3] / rl[0].S[0], 1, 1e-9),
       `终端数=${rl.length} b=${rl[0] && rl[0].b.toFixed(4)}`);
 
     const out = ends([CLC({ hand: 'right' })], { wavelength: 700 });
@@ -1712,15 +1729,15 @@ const dist = O.vec.dist;
 
     const ll = ends([CLC({ hand: 'left' })], { polHand: 'left' });
     const lr = ll.find((q) => q.dir < 0);
-    check('CLC 左旋螺旋: 反射左旋光且保持 S3<0',
-      !!lr && approx(lr.b, b.R, 1e-9) && approx(lr.S[3] / lr.S[0], -1, 1e-9),
+    check('CLC 左旋螺旋: 反射左旋光且保持 S3>0',
+      !!lr && approx(lr.b, b.R, 1e-9) && approx(lr.S[3] / lr.S[0], 1, 1e-9),
       `反射=${lr && lr.b.toFixed(6)} S3/S0=${lr && (lr.S[3] / lr.S[0]).toFixed(4)}`);
 
     const mir = ends([O.TYPES.mirror.create({ p1: { x: 60, y: -100 }, p2: { x: 60, y: 100 } })], { polHand: 'right' });
     const mRef = mir.find((q) => q.dir < 0);
     check('CLC 反射保持旋向 vs 金属镜反射翻转旋向',
-      !!mRef && approx(mRef.S[3] / mRef.S[0], -1, 1e-9) &&
-      refl.S[3] > 0 && mRef.S[3] < 0,
+      !!mRef && approx(mRef.S[3] / mRef.S[0], 1, 1e-9) &&
+      refl.S[3] < 0 && mRef.S[3] > 0,
       `CLC S3=${refl.S[3].toFixed(4)} 镜 S3=${mRef && mRef.S[3].toFixed(4)}`);
 
     const thin = O.clcBand(CLC({ turns: 2 })).R, thick = O.clcBand(CLC({ turns: 10 })).R;
@@ -1731,14 +1748,14 @@ const dist = O.vec.dist;
     const lin = O.clcStokes([1, 1, 0, 0], 'right', true, b.R);
     check('CLC 线偏振入射: 反射同旋向圆 + 透射部分偏振，总功率守恒',
       approx(lin.refl[0] + lin.trans[0], 1, 1e-9) &&
-      approx(lin.refl[3] / lin.refl[0], 1, 1e-12) &&
+      approx(lin.refl[3] / lin.refl[0], -1, 1e-12) &&
       Math.hypot(lin.trans[1], lin.trans[2], lin.trans[3]) <= lin.trans[0] + 1e-9,
       `R=${lin.refl[0].toFixed(4)} T=${lin.trans[0].toFixed(4)}`);
 
     const d3 = ends([CLC({ hand: 'right' })], { polHand: 'right' }, true);
     const d3r = d3.find((q) => q.dir < 0);
-    check('CLC 3D: 反射同样保持右旋（S3>0）',
-      !!d3r && approx(d3r.S[3] / d3r.S[0], 1, 1e-9),
+    check('CLC 3D: 反射同样保持右旋（S3<0）',
+      !!d3r && approx(d3r.S[3] / d3r.S[0], -1, 1e-9),
       `S3/S0=${d3r && (d3r.S[3] / d3r.S[0]).toFixed(4)}`);
   }
 
@@ -1963,13 +1980,13 @@ const dist = O.vec.dist;
     };
     const tOff = shoot(false), tOn = shoot(true);
     check('现实增强: 完整 trace 路径按开关切换理想镜 / 金属菲涅耳',
-      !!tOff && !!tOn && approx(tOff.s3, -1, 1e-9) && Math.abs(tOn.s3) < 0.7
+      !!tOff && !!tOn && approx(tOff.s3, 1, 1e-9) && Math.abs(tOn.s3) < 0.7
       && Math.abs(tOn.b - tOff.b) > 0.05,
       `off ${tOff && tOff.s3.toFixed(3)} · on ${tOn && tOn.s3.toFixed(3)} b=${tOn && tOn.b.toFixed(3)}`);
     // 3D 下反射镜不能走棱柱路径（会把 S 摘掉），理想镜也要翻手性、现实增强也要生效
     const t3Off = shoot(false, true), t3On = shoot(true, true);
     check('现实增强 3D: 金属镜反射翻手性，开启后斜入射同样椭圆化',
-      !!t3Off && !!t3On && approx(t3Off.s3, -1, 1e-9) && approx(t3On.s3, tOn.s3, 1e-9)
+      !!t3Off && !!t3On && approx(t3Off.s3, 1, 1e-9) && approx(t3On.s3, tOn.s3, 1e-9)
       && approx(t3On.b, tOn.b, 1e-9),
       `3D off ${t3Off && t3Off.s3.toFixed(3)} · on ${t3On && t3On.s3.toFixed(3)} b=${t3On && t3On.b.toFixed(3)}`);
   }
@@ -2031,14 +2048,14 @@ const dist = O.vec.dist;
       u.dop < 1e-9 && Math.max(u.rgb[0], u.rgb[1], u.rgb[2]) - Math.min(u.rgb[0], u.rgb[1], u.rgb[2]) < 3,
       `dop ${u.dop.toFixed(2)} rgb ${u.rgb.join(',')}`);
     // 圆偏振换两个新色相：右旋青绿、左旋琥珀金；椭圆偏振按 |S3|/S0 连续渐变
-    const cr = O.polColorOf([1, 0, 0, 1]);
-    const cl = O.polColorOf([1, 0, 0, -1]);
+    const cr = O.polColorOf([1, 0, 0, -1]);     // 右旋 S3<0
+    const cl = O.polColorOf([1, 0, 0, 1]);      // 左旋 S3>0
     check('偏振着色: 右旋圆偏振 = 青绿、左旋 = 琥珀金（与红/蓝/紫明显区分）',
       cr.kind === 'circular' && cl.kind === 'circular' &&
       cr.hand === 'right' && cl.hand === 'left' &&
       cr.rgb.join() === '0,214,170' && cl.rgb.join() === '255,178,34',
       `右旋 ${cr.rgb.join(',')} · 左旋 ${cl.rgb.join(',')}`);
-    const ell = O.polColorOf([1, Math.SQRT1_2, 0, Math.SQRT1_2]);
+    const ell = O.polColorOf([1, Math.SQRT1_2, 0, -Math.SQRT1_2]);   // 偏右旋的椭圆
     check('偏振着色: 椭圆偏振按 |S3|/S0 在分光色与圆偏振色之间连续渐变',
       Math.abs(ell.circ - Math.SQRT1_2) < 1e-9 &&
       ell.rgb[1] > 0 && ell.rgb[1] < cr.rgb[1] &&

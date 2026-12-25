@@ -688,7 +688,9 @@
     const d = Math.hypot(S[1], S[2], S[3]);
     const dop = s0 > 1e-12 ? Math.min(1, d / s0) : 0;
     const az = 0.5 * Math.atan2(S[2], S[1]);
-    const ell = dop > 1e-9 ? 0.5 * Math.asin(Math.max(-1, Math.min(1, S[3] / (s0 * dop)))) : 0;
+    /* 椭圆率按「迎着光看顺时针 = 正（右旋）」输出：内部 S3 的符号方向与标准光学约定相反
+       （见 S3_OF_HAND 注释），所以这里取负号，保证 ell > 0 恒等于右旋。 */
+    const ell = dop > 1e-9 ? -0.5 * Math.asin(Math.max(-1, Math.min(1, S[3] / (s0 * dop)))) : 0;
     return { s0, dop, az, ell, s1: S[1], s2: S[2], s3: S[3] };
   }
 
@@ -700,8 +702,18 @@
      ±θ 同色是刻意的：+30° 与 −30° 的 p/s 分量大小完全一样（只差符号），
      对「光里有多少沿面内、多少垂直纸面」这件事是同一个状态，所以同一个颜色。
      圆/椭圆偏振按 |S3|/S0 的占比把色相连续拉向两个新色：
-       S3 > 0（右旋）→ 青绿，S3 < 0（左旋）→ 琥珀金；
+       S3 < 0（右旋）→ 青绿，S3 > 0（左旋）→ 琥珀金；
      线偏振的 p/s 分光比规则逐位不变，光线上的旋向箭头再强化左右旋区分。 */
+
+  /* 旋向约定（重要，所有 hand ↔ S3 的换算都走这两个函数）：
+     内部坐标是 x 右、y 下、z 朝观察者 —— 物理上是一个左手系，而 Stokes 的
+     S3 = 2·Im(E1·E2*) 是按右手叉积的 e2 算的，结果 S3 > 0 对应「迎着光看逆时针」＝左旋。
+     面向用户的「右旋 / 左旋」一律采用标准光学约定：**迎着光（逆着传播方向）看，
+     电矢量顺时针旋转为右旋**。所以这里 S3 < 0 才是右旋、S3 > 0 是左旋。
+     光源、圆偏振片、CLC、着色、箭头、面板文字都必须经这里换算，不能直接拿 S3 符号当旋向。 */
+  const S3_OF_HAND = { right: -1, left: 1 };
+  function s3OfHand(hand) { return hand === 'left' ? 1 : -1; }      // 默认右旋
+  function handOfS3(s3) { return s3 < -1e-9 ? 'right' : s3 > 1e-9 ? 'left' : null; }
   function hslToRgb(h, s, l) {
     const hh = ((h % 360) + 360) % 360 / 360;
     if (s <= 0) { const v = Math.round(l * 255); return [v, v, v]; }
@@ -743,7 +755,7 @@
        圆偏振占比 c = |S3|/S0：c 从 0 到 1 时色相连续过渡到左旋金黄 / 右旋青绿，
        椭圆偏振自然落在两者之间。最后按 DoP 往中性灰拉：非偏振 → 灰。 */
     const c = info.s0 > 1e-12 ? Math.min(1, Math.abs(St[3]) / info.s0) : 0;
-    const circCol = St[3] >= 0 ? POL_RIGHT : POL_LEFT;
+    const circCol = St[3] <= 0 ? POL_RIGHT : POL_LEFT;
     let rgb = [0, 1, 2].map((i) => {
       const lin = fP * POL_RED[i] + fS * POL_BLUE[i];
       const mixed = lin * (1 - c) + circCol[i] * c;
@@ -753,7 +765,7 @@
 
     return {
       rgb, fP, fS, dop, az: azd, ell: ellD, kind,
-      hand: St[3] > 1e-9 ? 'right' : St[3] < -1e-9 ? 'left' : null,
+      hand: handOfS3(St[3]),
       circ: c,
     };
   }
@@ -829,8 +841,9 @@
     return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, c, s, 0, 0, -s, c];
   }
 
-  /* 圆偏振片（理想圆检偏器）：只让 S3 同旋向的分量通过，反向按漏光比漏一点。
-     hand = 'right'(S3>0) / 'left'(S3<0)；a = 同旋向透过率，b = a·extinction 为反旋向漏光。
+  /* 圆偏振片（理想圆检偏器）：只让同旋向的分量通过，反向按漏光比漏一点。
+     hand = 'right'（S3 < 0）/ 'left'（S3 > 0），h = s3OfHand(hand) 就是该旋向的 S3 符号；
+     a = 同旋向透过率，b = a·extinction 为反旋向漏光。
        M = ½[[a+b, 0, 0, h(a−b)],
              [0,    0, 0, 0],
              [0,    0, 0, 0],
@@ -839,7 +852,7 @@
   function muCircPolarizer(hand, transmission, extinction) {
     const a = Math.max(0, Math.min(1, transmission ?? 1));
     const b = a * Math.max(0, Math.min(1, extinction ?? 0));
-    const h = hand === 'left' ? -1 : 1;
+    const h = s3OfHand(hand);
     const m = (a + b) / 2, d = h * (a - b) / 2;
     return [m, 0, 0, d, 0, 0, 0, 0, 0, 0, 0, 0, d, 0, 0, m];
   }
@@ -850,7 +863,8 @@
        λc = nAvg·p，Δλ = dn·p，反射带 [λc−Δλ/2, λc+Δλ/2]，
        R = tanh²(π·N·dn/nAvg)（耦合波理论，带中心反射率）。
      圆基 Jones 描述：同旋向振幅反射 √R、透射 √(1−R)，反旋向全部透射。
-       同旋向功率 same=(S0+h·S3)/2，反旋向 opp=(S0−h·S3)/2，h=+1(右旋)/−1(左旋)：
+       同旋向功率 same=(S0+h·S3)/2，反旋向 opp=(S0−h·S3)/2，h = s3OfHand(hand)
+       （右旋 S3<0 → h=−1，左旋 S3>0 → h=+1）：
        反射 S=[R·same, 0, 0, h·R·same]（纯同旋向圆，旋向不变）；
        透射 S=[(1−R)·same+opp, √(1−R)·S1, √(1−R)·S2, h·((1−R)·same−opp)]。 */
   function clcBand(o) {
@@ -865,7 +879,7 @@
   }
 
   function clcStokes(S, hand, inBand, R) {
-    const h = hand === 'left' ? -1 : 1;
+    const h = s3OfHand(hand);
     const s0 = Math.max(0, S[0] || 0);
     const s3 = Math.max(-s0, Math.min(s0, S[3] || 0));
     const same = (s0 + h * s3) / 2;
@@ -894,7 +908,7 @@
   function sourceStokes(obj, dir, b) {
     const mode = (obj && obj.polarization) || 'unpolarized';
     if (mode === 'unpolarized') return [b, 0, 0, 0];
-    if (mode === 'circular') return [b, 0, 0, (obj.polHand === 'left' ? -1 : 1) * b];
+    if (mode === 'circular') return [b, 0, 0, s3OfHand(obj.polHand) * b];
     /* polAngle 现在对 s / p 也生效（叠加在基准方向上）：
          p = 0° 起、s = 90° 起，再各加 polAngle。
        这样"先选 s，再微调 10°"能表达任意线偏振方向，
@@ -3367,6 +3381,7 @@
     clcBand, clcStokes,
     POL_RED, POL_BLUE, POL_RIGHT, POL_LEFT,
     incidentS, sourceStokes, spOfS, plateAxis, axisOnWave,
+    S3_OF_HAND, s3OfHand, handOfS3,
     polColorOf, hslToRgb,
     trace3: (scene) => trace(Object.assign({}, scene, { dim3: true })),
     /* 相对亮度 = 当前亮度 / 出射亮度（0..1）。「亮度截断」就是拿它跟阈值比，

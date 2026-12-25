@@ -318,7 +318,7 @@
       { k: 'extinction', t: 'num', min: 0, max: 1, step: 0.0001, label: '漏光比', tip: '正交方向的漏光比例，0 = 理想偏振片。' },
     ],
     circularPolarizer: [
-      { k: 'hand', t: 'select', label: '透过旋向', options: [{ v: 'right', label: '右旋' }, { v: 'left', label: '左旋' }], tip: '只让这一旋向的圆偏振通过（右旋 S3>0、左旋 S3<0）；反旋向按漏光比衰减。线偏振过它恒为一半并变成该旋向的圆偏振。' },
+      { k: 'hand', t: 'select', label: '透过旋向', options: [{ v: 'right', label: '右旋' }, { v: 'left', label: '左旋' }], tip: '只让这一旋向的圆偏振通过（右旋 = 迎着光看顺时针）；反旋向按漏光比衰减。线偏振过它恒为一半并变成该旋向的圆偏振。' },
       { k: 'transmission', t: 'num', min: 0, max: 1, step: 0.01, label: '透过率', tip: '同旋向圆偏振的透过比例，1 = 理想无损。' },
       { k: 'extinction', t: 'num', min: 0, max: 1, step: 0.0001, label: '漏光比', tip: '反旋向圆偏振相对同旋向的漏光比例，0 = 理想消光。' },
     ],
@@ -1760,7 +1760,12 @@
     ctx.font = clampFont() + 'px Arial, sans-serif';
     ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
     const nx = -g.uy, ny = g.ux;
-    ctx.fillText(txt, g.Q.x + nx * 8 + 4, g.Q.y + ny * 8);
+    let lx = g.Q.x + nx * 8 + 4;
+    const ly = g.Q.y + ny * 8;
+    // 长板靠右时标签（含「快轴 45°（朝外）」这类提示）会被画布右边裁掉：量一下宽度往回收
+    const tw = ctx.measureText ? ctx.measureText(txt).width : 0;
+    if (tw > 0 && lx + tw > W - 6) lx = Math.max(6, W - 6 - tw);
+    ctx.fillText(txt, lx, ly);
     ctx.restore();
   }
 
@@ -1788,6 +1793,17 @@
     ctx.restore();
   }
 
+  /* 板面内轴（0°=沿板长，90°=沿纵深）在 2D 里只看得到板长方向：
+     0°/180° 躺在纸面里、90° 垂直于纸面；中间角度有一半在纵深上，2D 看不出朝外还是朝里，
+     而朝外 / 朝里会决定圆偏振的旋向，所以标签必须写明。 */
+  function axisTiltHint(deg) {
+    const a = deg * Math.PI / 180;
+    const s = Math.sin(a), c = Math.cos(a);
+    if (Math.abs(c) < 0.2) return '（⊥纸面）';
+    if (Math.abs(s) < 0.2) return '';
+    return Math.sin(2 * a) > 0 ? '（朝外）' : '（朝里）';
+  }
+
   function drawPolarizer(obj, hl) {
     line(obj.p1, obj.p2, hl || T().teal, 2);
     const g = plateGeom(obj);
@@ -1811,8 +1827,7 @@
     ctx.stroke();
     ctx.restore();
     const deg = Math.round(obj.axis || 0);
-    const normal = Math.abs(Math.cos((deg * Math.PI) / 180)) < 0.2;
-    plateLabel(obj, hl, '轴 ' + deg + '°' + (normal ? '（⊥纸面）' : ''));
+    plateLabel(obj, hl, '轴 ' + deg + '°' + axisTiltHint(deg));
   }
 
   function drawWaveplate(obj, hl) {
@@ -1833,7 +1848,7 @@
     ctx.restore();
     const r = Math.round(obj.retard || 0);
     const kind = r === 180 ? 'λ/2' : r === 90 ? 'λ/4' : 'δ=' + r + '°';
-    plateLabel(obj, hl, kind + '  快轴 ' + Math.round(obj.fastAxis || 0) + '°');
+    plateLabel(obj, hl, kind + '  快轴 ' + Math.round(obj.fastAxis || 0) + '°' + axisTiltHint(obj.fastAxis || 0));
   }
 
   function drawCircularPolarizer(obj, hl) {
@@ -2430,7 +2445,7 @@
     const dopn = Math.hypot(s1, s2, s3);
     const dop = P > 1e-9 ? Math.min(1, dopn / P) : 0;
     const az = 0.5 * Math.atan2(s2, s1) * 180 / Math.PI;
-    const ell = (dop > 1e-9) ? 0.5 * Math.asin(Math.max(-1, Math.min(1, s3 / (P * dop)))) * 180 / Math.PI : 0;
+    const ell = (dop > 1e-9) ? -0.5 * Math.asin(Math.max(-1, Math.min(1, s3 / (P * dop)))) * 180 / Math.PI : 0;
     let html = `命中光线 <b>${n}</b> 条<br>总功率 P = <b>${P.toFixed(4)}</b>`
       + `<br>F⊥（s 分量）= ${ps.toFixed(4)}`
       + `<br>F∥（p 分量）= ${pp.toFixed(4)}`
@@ -2629,8 +2644,8 @@
     const c = Math.min(1, Math.abs(S[3]) / S[0]);
     let text;
     if (pc.dop < 0.02) text = '非偏振';
-    else if (c >= 0.995) text = (S[3] >= 0 ? '右旋' : '左旋') + '圆偏振';
-    else if (c > 0.01) text = (S[3] >= 0 ? '右旋' : '左旋') + `椭圆偏振（椭圆率 ${Math.abs(pc.ell).toFixed(1)}°）`;
+    else if (c >= 0.995) text = (pc.hand === 'right' ? '右旋' : '左旋') + '圆偏振';
+    else if (c > 0.01) text = (pc.hand === 'right' ? '右旋' : '左旋') + `椭圆偏振（椭圆率 ${Math.abs(pc.ell).toFixed(1)}°）`;
     else {
       const a = pc.az;
       const tag = Math.abs(a) < 0.5 ? '（P 面内）' : (Math.abs(Math.abs(a) - 90) < 0.5 ? '（S ⊥纸面）' : '');
@@ -3092,7 +3107,8 @@
   }
 
   /* 圆/椭圆偏振段上的旋向箭头：右旋顺时针 ⟳、左旋逆时针 ⟲。
-     只画在足够长且圆度明显的段中点，并偏到光线一侧，避免高密光束糊成一片。 */
+     只画在足够长且圆度明显的段中点，并偏到光线一侧，避免高密光束糊成一片。
+     内部 S3 的正方向物理上是左旋（见 optics.js 的 S3_OF_HAND 注释），所以 S3<0 才是右旋。 */
   function drawRayHandArrow(A, B, S, alpha) {
     const s0 = (S && S[0]) || 0;
     if (!(s0 > 1e-9)) return;
@@ -3102,7 +3118,7 @@
     const c = O.polColorOf(S).rgb;
     const nx = -(B.y - A.y) / len, ny = (B.x - A.x) / len;
     const cx = (A.x + B.x) / 2 + nx * 9, cy = (A.y + B.y) / 2 + ny * 9;
-    drawHandArrow(cx, cy, 5.5, S[3] >= 0 ? 1 : -1,
+    drawHandArrow(cx, cy, 5.5, S[3] <= 0 ? 1 : -1,
       `rgb(${c[0]},${c[1]},${c[2]})`, 4.2, Math.max(0.35, Math.min(0.95, alpha)));
   }
 
@@ -4532,8 +4548,8 @@
     setSelection([]); render();
   }
 
-  /* 圆偏振演示：0° 线偏振 → λ/4 波片（快轴 45°）变右旋圆偏振
-     → 右旋圆检偏器全通 → 探测器。选中圆检偏器把「透过旋向」切到左旋，
+  /* 圆偏振演示：0° 线偏振 → λ/4 波片（快轴 45°，朝观察者倾斜）变左旋圆偏振
+     → 左旋圆检偏器全通 → 探测器。选中圆检偏器把「透过旋向」切到右旋，
      光线立即消光、探测器功率归零，可直接验证左右旋鉴别。 */
   function loadCircularDemo() {
     state.objects = [
@@ -4548,7 +4564,7 @@
         p1: { x: -100, y: -90 }, p2: { x: -100, y: 90 }, retard: 90, fastAxis: 45,
       }),
       TYPES.circularPolarizer.create({
-        p1: { x: 60, y: -90 }, p2: { x: 60, y: 90 }, hand: 'right', transmission: 1, extinction: 0,
+        p1: { x: 60, y: -90 }, p2: { x: 60, y: 90 }, hand: 'left', transmission: 1, extinction: 0,
       }),
       TYPES.detector.create({
         p1: { x: 210, y: -90 }, p2: { x: 210, y: 90 },
