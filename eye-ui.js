@@ -58,7 +58,7 @@
       $(i < 3 ? 'eyePos' : i < 5 ? 'eyeDirection' : 'eyeImaging').appendChild(row);
     }
     $('eyePane').innerHTML =
-      '<div class="eye-header"><button id="eyeLayout">查看眼位布局</button><span id="eyeLive"></span></div>' +
+      '<div class="eye-header"><button id="eyeLayout">查看眼位布局</button><button id="scanOpen">眼位扫描</button><span id="eyeLive"></span></div>' +
       '<div id="eyeDisplay">' +
         '<div class="eye-actions"><div class="eye-seg" id="eyeLayers">' +
           '<button data-layer="all">合成</button><button data-layer="main">主像</button><button data-layer="ghost">鬼像</button>' +
@@ -310,6 +310,7 @@
       }
       const g = E.selection(state.objects);
       updateFields(e, g);
+      if (scan?.sync(e, g)) return true;
       const newKey = JSON.stringify([
         state.objects.map(o => g !== 4 && filmTypes.includes(o.type) ? { ...o, enabled: true } : o),
         state.scope, s.mode, s.rayDensity, s.simulateColors, s.polRealistic, s.sourceWavelengths,
@@ -324,6 +325,7 @@
     }
 
     function hide() {
+      scan?.hide();
       if (!active) return;
       ++serial; clearTimeout(timer);
       key = drawKey = partKey = '';
@@ -410,7 +412,14 @@
       app.render();
     };
     $('eyeExport').onclick = savePNG;
-    return { sync, hide, savePNG, get result() { return result; }, get busy() { return busy; }, get layout() { return layout; } };
+    const scan = global.EyeScanUI?.install(app, () => {
+      ++serial; clearTimeout(timer);
+      key = drawKey = '';
+      result = null; layout = false;
+      setBusy(false, '');
+    });
+    $('scanOpen').hidden = !scan;
+    return { sync, hide, scan, savePNG, get result() { return result; }, get busy() { return busy; }, get layout() { return layout; } };
   }
 
   global.EyeUI = { install, testChart };

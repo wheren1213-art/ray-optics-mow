@@ -174,7 +174,7 @@
 
   // 一条传播线段按原始前进方向处理。两张膜只衰减强度，可在同一次计算中记录四种组合。
   // 共面启用时，LCD 表面的膜计入首段，百叶贴膜计入出光段。
-  function through(env, ray, a, end, beforeBoard, weights) {
+  function through(env, ray, a, end, beforeBoard, weights, footprint = false) {
     const ordered = [];
     for (const p of env.planes) {
       const t = intersect(p, a, ray.dir, end, true);
@@ -185,19 +185,27 @@
         const k = O.controlResponse(p.proxy, ray.dir).transmission;
         weights[0] *= k;
         if (o.enabled) weights[2] *= k;
+        // 膜片只衰减强度。复用同一条光路试算邻近参数，无需重复计算反射。
+        if (p.variants) for (let i = 0; i < p.variants.length; i++) {
+          weights[3+i] = (weights[3+i] ?? 1) * O.controlResponse(p.variants[i], ray.dir).transmission;
+        }
       } else if (o.type === 'windowFilm' || o.type === 'aperture') {
         const delta = sub(at(a, ray.dir, t), p.c);
         const u = dot(delta, p.u);
         if (o.type === 'aperture') {
           if (Math.abs(u) > p.height * o.gap / 2) return null;
         } else {
-          const w = O.windowWidthAt(o, u);
-          if (!w || Math.abs(dot(delta, p.v) - o.offsetV) > w / 2 + 1e-9) {
+          const v = dot(delta, p.v), w = O.windowWidthAt(o, u);
+          if (!w || Math.abs(v - o.offsetV) > w / 2 + 1e-9) {
             weights[1] = 0;
             if (o.enabled) weights[2] = 0;
           }
+          if (p.variants) for (let i = 0; i < p.variants.length; i++) {
+            const opt = p.variants[i], size = O.windowWidthAt(opt, u);
+            if (!size || Math.abs(v - opt.offsetV) > size / 2 + 1e-9) weights[5+i] = 0;
+          }
         }
-      } else ordered.push({ p, t });
+      } else if (!footprint) ordered.push({ p, t });
     }
     // 波片与检偏器必须沿光源到眼睛的顺序做 Stokes 变换。
     if (ordered.length > 1) ordered.sort((a, b) => a.t - b.t);
@@ -265,7 +273,7 @@
   // 光源距板 h，眼距板 H，各轴的入射斜率 = 眼与光源的横向距离 / (h ± H)。
   // 斜率映射回立体角的雅可比同时包含入瞳投影及两层奇偶反射产生的放大率。
   function pointPaths(env, src, f, iris, width, height, unit, area, addSample) {
-    const S = src.origin, delta = sub(iris, S), b = env.board;
+    const S = src.origin, b = env.board;
     function candidate(dir, out, bend, first, last, mask, solid) {
       const den = dot(out, f.forward);
       if (den >= -EPS || !(solid > 0)) return;
@@ -280,17 +288,24 @@
       const power = -den * solid * area / (2*Math.PI * (1-src.cosA) * src.k * inv**3 * unit**2);
       sourceToEye(env, src, S, dir, bend, first, mask, iris, last, y*width+x, power, 0xffffff, addSample);
     }
-    const L = len(delta);
-    if (!(L > EPS)) return;
-    const direct = mul(delta, 1/L);
-    if (!b || !Number.isFinite(intersect(b, S, direct, L))) {
-      candidate(direct, direct, iris, L, 0, -1, 1/(L*L));
+    connect(b, S, iris, candidate);
+  }
+
+  function connect(b, S, iris, candidate, mainOnly = false) {
+    const delta = sub(iris, S);
+    if (!mainOnly) {
+      const L = len(delta);
+      if (!(L > EPS)) return;
+      const direct = mul(delta, 1/L);
+      if (!b || !Number.isFinite(intersect(b, S, direct, L))) {
+        candidate(direct, direct, iris, L, 0, -1, 1/(L*L));
+      }
     }
     if (!b) return;
     const sd = dot(sub(b.c, S), b.n), ed = dot(sub(iris, b.c), b.n);
     if (!(sd * ed > 0)) return;
     const h = Math.abs(sd), H = Math.abs(ed), n = sd > 0 ? b.n : mul(b.n,-1);
-    for (let mask = 0; mask < 4; mask++) {
+    for (let mask = mainOnly ? 3 : 0; mask < 4; mask++) {
       const d1 = h + (mask & 2 ? -H : H), d2 = h + (mask & 1 ? -H : H);
       if (Math.abs(d1) < EPS || Math.abs(d2) < EPS) continue;
       const dir = norm(at(at(n,b.b1,dot(delta,b.b1)/d1),b.b2,dot(delta,b.b2)/d2));
@@ -300,6 +315,41 @@
       if (!(last > EPS)) continue;
       candidate(dir, mul(out,1/last), point, first, last, mask, dot(dir,n)**2 / Math.abs(d1*d2));
     }
+  }
+
+  // 扫描改在 LCD 面上分层取样。每个样本都用和观察图相同的有限瞳孔、
+  // 反射奇偶、正向偏振及膜片透射。屏幕面元换成立体角时需乘两端投影余弦。
+  // 测整屏时额外投射网格顶点，只检查有限口径和视场，不给它们分配光能。
+  function createLCDProbe(scene, alternatives) {
+    const env = prepare(scene), lcd = env.screens[0], b = env.board;
+    if (!lcd || !b) throw new Error('需要一块发光的 LCD 和一块正交百叶');
+    if (alternatives) for (const p of env.planes) {
+      if (p.o.type === 'controlFilm') p.variants = alternatives.control.map(v => ({ ...p.proxy, ...v }));
+      if (p.o.type === 'windowFilm') p.variants = alternatives.window.map(v => ({ ...p.o, ...v }));
+    }
+    const probe = (f, u, v, du, dv, collect, footprint = false, mainOnly = false) => {
+      const P = at(at(lcd.c, lcd.u, u * lcd.height), lcd.v, v * lcd.width);
+      const iris = at(at(f.center, f.right, du), f.down, dv);
+      const color = footprint ? 0 : screenColor(lcd, P);
+      if (footprint && Math.abs(dot(sub(iris,b.c),b.n)) <= Math.abs(dot(sub(P,b.c),b.n))) return;
+      connect(b, P, iris, (dir, out, bend, first, last, mask, solid) => {
+        const den = dot(out, f.forward), incidence = dot(dir, lcd.front);
+        if (den >= -EPS || incidence <= EPS || Math.abs(dot(dir,lcd.u)) > lcd.su*incidence + EPS ||
+            Math.abs(dot(dir,lcd.v)) > lcd.sv*incidence + EPS) return;
+        if (Math.abs(dot(out, f.right)/den + du/f.focus) > f.tan ||
+            Math.abs(dot(out, f.down)/den + dv/f.focus) > f.tan/1.6) return;
+        if (footprint) {
+          // 验证理想主像是否被板、膜边、遮挡或视场裁掉。实际反射与能量由面元样本独立验证。
+          const weights = [1, 1, 1];
+          if (through(env, { dir }, P, first, true, weights, true) &&
+              through(env, { dir: out }, bend, last, false, weights, true)) collect(weights);
+          return;
+        }
+        sourceToEye(env, lcd, P, dir, bend, first, mask, iris, last, 0,
+          -den * incidence * solid, color, collect);
+      }, footprint || mainOnly);
+    };
+    return { probe, area: lcd.width*lcd.height };
   }
 
   function selection(objects) {
@@ -513,5 +563,5 @@
   }
 
   return { frame, cameraRay, aim, defaults, subject, capabilities, createJob, render, selection, pixels,
-    pupilHit, collectTraced, intersect, CLASS, QUALITIES };
+    pupilHit, collectTraced, intersect, createLCDProbe, CLASS, QUALITIES };
 });

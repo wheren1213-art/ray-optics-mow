@@ -194,6 +194,7 @@
     #lcdCompare small { color: var(--muted); font-size: 11px; }
   </style>
   <link rel="stylesheet" href="eye.css">
+  <link rel="stylesheet" href="scan.css">
 </head>
 
 <body>
@@ -201,6 +202,7 @@
     <!-- 工具栏 -->
     <div id="left">
       <section id="eyeOpt"></section>
+      <section id="scanOpt"></section>
       <h3>工具</h3>
       <div id="tools"></div>
     </div>
@@ -209,6 +211,7 @@
     <div id="center">
       <canvas id="canvas"></canvas>
       <div id="eyePane"></div>
+      <div id="scanPane"></div>
       <div id="hint"></div>
       <div id="budgetNote"></div>
       <div id="stat"></div>
@@ -248,6 +251,7 @@
         <button class="btn" id="undoBtn" disabled title="撤销 (Ctrl+Z)">↶ 撤销</button>
         <button class="btn" id="redoBtn" disabled title="重做 (Ctrl+Shift+Z)">↷ 重做</button>
       </div>
+      <section id="scanMeter"></section>
       <section id="eyeMeter"></section>
       <h3>属性</h3>
       <div id="props"></div>
@@ -322,7 +326,8 @@
       <button class="btn" id="copyBtn">复制选中 (Ctrl+D)</button>
       <button class="btn" id="demoBtn">载入演示场景</button>
       <button class="btn" id="lcdDemoBtn">LCD 整屏悬浮成像示例</button>
-      <button class="btn" id="openEyeDemoBtn">人眼观察与双膜对照示例</button>
+        <button class="btn" id="openEyeDemoBtn">人眼观察与双膜对照示例</button>
+        <button class="btn" id="scanDemoBtn">眼位扫描与可视范围示例</button>
       <button class="btn" id="circDemoBtn">圆偏振示例（λ/4 + 圆检偏）</button>
       <button class="btn" id="clcDemoBtn">CLC 反射示例</button>
       <a class="btn" id="manualBtn" href="使用说明.html" target="_blank" rel="noopener"
@@ -391,6 +396,8 @@
   <script src="optics.js"></script>
   <script src="view3d.js"></script>
   <script src="eye.js"></script>
+  <script src="scan.js"></script>
+  <script src="scan-ui.js"></script>
   <script src="eye-ui.js"></script>
   <script src="app.js"></script>
 </body>

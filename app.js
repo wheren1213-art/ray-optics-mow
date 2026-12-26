@@ -3705,6 +3705,7 @@
   }
 
   function setView(v) {
+    eyeUI?.scan?.hide();
     state.settings.eyeActive = v === 'eye' && !!eyeUI;
     state.settings.view = v === '3d' || v === 'eye' ? '3d' : '2d';
     if (isEyeView()) {
@@ -4746,6 +4747,8 @@
     if (lcdDemo) lcdDemo.onclick = loadLCDDemo;
     const eyeDemo = document.getElementById('openEyeDemoBtn');
     if (eyeDemo && eyeUI) eyeDemo.onclick = () => loadLCDDemo(true);
+    const scanDemo = document.getElementById('scanDemoBtn');
+    if (scanDemo && eyeUI?.scan) scanDemo.onclick = () => eyeUI.scan.demo();
     const cdBtn = document.getElementById('circDemoBtn');
     if (cdBtn) cdBtn.onclick = loadCircularDemo;
     const clcBtn = document.getElementById('clcDemoBtn');
@@ -4955,6 +4958,7 @@
     sync3dControls();
   }
   function exportPNG() {
+    if (isEyeView() && eyeUI.scan?.active) return eyeUI.scan.savePNG();
     if (isEyeView() && !eyeUI.layout) return eyeUI.savePNG();
     const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = 'ray-optics.png'; a.click();
   }
@@ -5120,7 +5124,9 @@
   applyTheme(state.settings.theme || 'dark', { render: false });   // 同步面板 CSS 变量
   syncGlobals();
   setTool('select');
-  if (window.location?.hash === '#eye' && eyeUI) loadLCDDemo(true);
+  if (window.location?.hash === '#scan-wide' && eyeUI?.scan) eyeUI.scan.demo(true);
+  else if (window.location?.hash === '#scan' && eyeUI?.scan) eyeUI.scan.demo();
+  else if (window.location?.hash === '#eye' && eyeUI) loadLCDDemo(true);
   else if (window.location?.hash === '#lcd') loadLCDDemo();
   else loadDemo();
   // 以演示场景作为撤销基线；这一步不写盘，防止把上次会话的存档冲掉
