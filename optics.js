@@ -1796,6 +1796,124 @@
     }),
   });
 
+  /* 平片的统一坐标。U 沿 p1→p2，V 沿元件局部纵深，N = U×V。
+     世界姿态只在进入 3D 时应用一次，代理对象已经带有世界端点。 */
+  function panelFrame(o, world = false) {
+    const a = world ? P3(o, o.p1) : o.p1, b = world ? P3(o, o.p2) : o.p2;
+    const u = norm(sub(b, a)), v = world ? frame3(o).e3 : o.__e3 || V3(0, 0, 1);
+    return { c: mid(a, b), u, v, n: norm(cross3(u, v)), height: dist(a, b), width: 2 * sweepHalf(o) };
+  }
+
+  function panelPoint(f, u, v) {
+    return add(f.c, add(mul(f.u, u), mul(f.v, v)));
+  }
+
+  const intRange = (n, lo, hi) => Math.min(hi, Math.max(lo, Math.round(n) || lo));
+
+  // 将缩略图按发光格覆盖面积平均，避免只取中心像素时细线或整格消失。
+  function lcdPixel(image, i, j, rows, cols, full) {
+    const u0 = i * image.h / rows, u1 = (i + 1) * image.h / rows;
+    const v0 = full ? j * image.w / cols : Math.floor(image.w / 2);
+    const v1 = full ? (j + 1) * image.w / cols : v0 + 1;
+    const rgb = [0, 0, 0];
+    for (let u = Math.floor(u0); u < u1; u++) for (let v = Math.floor(v0); v < v1; v++) {
+      const k = (Math.min(u1, u + 1) - Math.max(u0, u)) * (Math.min(v1, v + 1) - Math.max(v0, v));
+      const c = image.rgb[u * image.w + v] >>> 0;
+      rgb[0] += k * (c >> 16 & 255); rgb[1] += k * (c >> 8 & 255); rgb[2] += k * (c & 255);
+    }
+    return rgb.map(c => Math.round(c / ((u1 - u0) * (v1 - v0))));
+  }
+
+  // 发光点来自整张屏。2D 和关闭立体发光的 3D 只取屏幕中剖面。
+  function lcdGrid(o, settings, world) {
+    const full = world && settings.emit3d !== false;
+    const rows = intRange(o.rows, 1, 36), cols = full ? intRange(o.cols, 1, 64) : 1;
+    const points = [];
+    const push = (i, j, color) => points.push({
+      u: (i + 0.5) / rows - 0.5, v: (j + 0.5) / cols - 0.5, index: i * cols + j, color,
+    });
+    const image = o.pattern === 'image' && o.image && o.image.w > 0 && o.image.h > 0 &&
+      o.image.w <= 128 && o.image.h <= 72 && Array.isArray(o.image.rgb);
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+      const col = full ? j : Math.floor(intRange(o.cols, 1, 64) / 2);
+      if (o.pattern === 'checker' && ((i + col) & 1)) continue;
+      if (o.pattern === 'frame' && full && i && i < rows - 1 && j && j < cols - 1 &&
+          i !== Math.floor(rows / 2) && j !== Math.floor(cols / 2)) continue;
+      if (image) {
+        const rgb = lcdPixel(o.image, i, j, rows, cols, full);
+        if (rgb[0] || rgb[1] || rgb[2]) push(i, j, rgb);
+      } else push(i, j, [255, 255, 255]);
+    }
+    // 各点共用同一方向预算，避免从屏幕一角开始截断。路径分叉仍受全局上限控制。
+    const max = Math.max(1, Math.floor(Math.min(16384, (settings.maxRays ?? 20000) / 5) / (rows * cols)));
+    const requested = (o.spread > 0 || (full && o.spreadH > 0)) ? intRange(o.samples, 1, 512) : 1;
+    return { points, rows, cols, full, requested, count: Math.min(requested, max) };
+  }
+
+  // 采用低差异角采样，换算 dΩ 后按朗伯余弦加权。白屏总功率与行、列、每点采样数无关。
+  function lcdEmit(o, settings = {}, world = false) {
+    const f = panelFrame(o, world), grid = lcdGrid(o, settings, world);
+    if (f.height < EPS || !(o.brightness > 0)) return [];
+    const front = o.flip ? mul(f.n, -1) : f.n;
+    const deg = Math.PI / 180;
+    const a = Math.min(179.8, Math.max(0, o.spread)) * deg;
+    const b = grid.full ? Math.min(179.8, Math.max(0, o.spreadH)) * deg : 0;
+    const wl = defaultWavelengthOf(settings, o) ?? 550;
+    const seeds = [];
+    const angle = ((o.polarization === 's' ? 90 : 0) + o.polAngle) * deg;
+    const axis = add(mul(f.u, Math.cos(angle)), mul(f.v, Math.sin(angle)));
+    const linear = ['p', 's', 'linear'].includes(o.polarization);
+    const { count, rows, cols } = grid;
+    for (const cell of grid.points) {
+      const rgb = cell.color;
+      cell.size = Math.min(f.width / cols, f.height / rows);
+      const origin = panelPoint(f, cell.u * f.height, cell.v * f.width);
+      const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+      const total = o.brightness * lum / (rows * cols);
+      const dirs = [];
+      let sum = 0;
+      for (let j = 0; j < count; j++) {
+        // 一条光线时取正中。不同像素使用确定的相位错开，避免全屏同步撞壁。
+        const x = (j + 0.5) / count - 0.5;
+        const y = !a || count === 1 ? x : ((j * 0.61803398875 + cell.index * 0.41421356237 + 0.5) % 1) - 0.5;
+        const su = Math.tan(a * x), sv = Math.tan(b * y);
+        const dir = norm(add(front, add(mul(f.u, su), mul(f.v, sv))));
+        const w = a && b ? (1 + su * su) * (1 + sv * sv) / (1 + su * su + sv * sv) ** 2
+          : 1 / Math.sqrt(1 + su * su + sv * sv);
+        dirs.push({ dir, w });
+        sum += w;
+      }
+      for (const { dir, w } of dirs) {
+        const brightness = total * w / sum;
+        const seed = { origin, dir, brightness, wavelength: wl, lcd: cell };
+        if (linear) {
+          // LCD 的贴膜轴固定在屏幕上。将它投影到各条斜光线的横向平面。
+          const psi = polAngleOf(dir, axis);
+          seed.S = polRot([brightness, brightness, 0, 0], -psi);
+          const sp = spOfS(seed.S);
+          seed.bs = sp.s; seed.bp = sp.p;
+        } else applySourcePol(seed, o);
+        seeds.push(seed);
+      }
+    }
+    return seeds;
+  }
+
+  reg('lcdSource', {
+    cat: 'lightSource', placement: 'line', icon: '▣', label: 'LCD 面光源',
+    create: (p = {}) => ({
+      type: 'lcdSource', isSource: true,
+      p1: p.p1 || { x: -45, y: 150 }, p2: p.p2 || { x: 45, y: 150 },
+      panelWidth: p.panelWidth ?? 160, flip: p.flip ?? false,
+      brightness: p.brightness ?? 1, wavelength: p.wavelength ?? 550,
+      polarization: p.polarization ?? 's', polAngle: p.polAngle ?? 0, polHand: p.polHand ?? 'right',
+      spread: p.spread ?? 120, spreadH: p.spreadH ?? 120,
+      cols: p.cols ?? 16, rows: p.rows ?? 9, samples: p.samples ?? 24,
+      pattern: p.pattern ?? 'white', image: p.image || null,
+      emit(settings) { return lcdEmit(this, settings, false); },
+    }),
+  });
+
   reg('beam', {
     cat: 'lightSource', placement: 'line', icon: '≡', label: '光束',
     create: (p = {}) => ({
@@ -2222,6 +2340,129 @@
   });
 
   /* ---------------- 阻挡 ---------------- */
+  // 两种膜片均为有限的无厚度平面。穿过外边界之外的光线绕过膜片。
+  const isFilm = o => o.type === 'controlFilm' || o.type === 'windowFilm';
+  const isBladePanel = o => o.type === 'louver' || o.type === 'louver1';
+
+  // 普通求交会跳过 t=0，直接贴在 LCD 或百叶上的膜需要在当前点处理。
+  // 同一点连续贴多层时，每张只处理一次。离开后折返仍可再次穿膜。
+  function contactFilm(r, films) {
+    const last = r.events[r.events.length - 1]?.obj;
+    if (last && !isFilm(last) && !isBladePanel(last)) return null;
+    const p = r.path[r.path.length - 1];
+    for (const { o, f } of films) {
+      const v = sub(p, f.c);
+      if (Math.abs(dot(v, f.n)) > EPS || Math.abs(dot(r.dir, f.n)) < EPS ||
+          Math.abs(dot(v, f.u)) > f.height / 2 + EPS || Math.abs(dot(v, f.v)) > f.width / 2 + EPS) continue;
+      let seen = false;
+      for (let i = r.events.length - 1; i >= 0 && dist(r.events[i].point, p) <= EPS; i--) {
+        if (r.events[i].obj === o) { seen = true; break; }
+      }
+      if (!seen) return { t: 0, point: p, normal: f.n, obj: o };
+    }
+    return null;
+  }
+
+  function filmIntersect(o, d) {
+    if (!this.enabled) return null;
+    const h = intersectSegment(o, d, this.p1, this.p2);
+    return h && Math.abs(h.point.z || 0) <= sweepHalf(this) + EPS ? h : null;
+  }
+
+  /* 吸收式微百叶。视角是空气中主截面两侧的截止角之差，偏角为峰值方向。
+     按切向波矢守恒求膜内横向走离，再做分段线性开口重叠近似。斜偏时两侧各自
+     标定到指定截止角，超出半球的部分裁至掠入射。反向传播沿同一条光路透过率相同。 */
+  function controlResponse(o, dir) {
+    const f = panelFrame(o), d = norm(dir), rad = Math.PI / 180;
+    const dn = dot(d, f.n), axis = plateAxis(o, o.axis);
+    const dt = dot(d, axis) * (dn < 0 ? -1 : 1);
+    const n = Math.max(1, o.filmIndex);
+    const slope = dt / Math.sqrt(Math.max(1e-16, n * n - 1 + dn * dn));
+    const q = angle => {
+      const s = Math.sin(Math.min(89.9999, Math.max(-89.9999, angle)) * rad);
+      return s / Math.sqrt(Math.max(1e-16, n * n - s * s));
+    };
+    const bias = Math.min(89, Math.max(-89, o.bias));
+    const half = Math.min(90, Math.max(0, o.viewAngle / 2));
+    const center = q(bias), edge = q(bias + (slope < center ? -half : half));
+    const dist = Math.abs(slope - center);
+    const overlap = dist < 1e-12 ? 1 : Math.max(0, 1 - dist / Math.max(1e-12, Math.abs(edge - center)));
+    const transmission = overlap < 1e-12 ? 0 : overlap * Math.min(1, Math.max(0, o.peak));
+    return { transmission, angle: Math.atan2(dt, Math.abs(dn)) / rad, slope };
+  }
+
+  function filmPass(ray, hit, response) {
+    hit.film = response;
+    const t = response.transmission;
+    if (!(t > 0)) return [];
+    return [makeChild(hit.point, ray.dir, ray, ray.brightness * t, null, ray.S && ray.S.map(x => x * t))];
+  }
+
+  reg('controlFilm', {
+    cat: 'blocker', placement: 'line', icon: '▥', label: '微百叶控光膜',
+    create: (p = {}) => ({
+      type: 'controlFilm',
+      p1: p.p1 || { x: -55, y: 140 }, p2: p.p2 || { x: 55, y: 140 },
+      enabled: p.enabled ?? true, panelWidth: p.panelWidth ?? 180,
+      viewAngle: p.viewAngle ?? 48, bias: p.bias ?? 0, axis: p.axis ?? 90,
+      filmIndex: p.filmIndex ?? 1.5, peak: p.peak ?? 1,
+      intersect: filmIntersect,
+      interact(ray, hit) { return filmPass(ray, hit, controlResponse(this, ray.dir)); },
+    }),
+  });
+
+  // 窗口以膜中心为基准。梯形两端分别靠近 p1、p2，矩形共用一个宽度。
+  function windowWidthAt(o, u) {
+    const h = Math.max(0, o.windowHeight);
+    if (!h || Math.abs(u - o.offsetU) > h / 2 + EPS) return 0;
+    const t = Math.min(1, Math.max(0, 0.5 + (u - o.offsetU) / h));
+    const w1 = Math.max(0, o.windowWidth), w2 = o.shape === 'trapezoid' ? Math.max(0, o.endWidth) : w1;
+    return w1 * (1 - t) + w2 * t;
+  }
+
+  // 裁切到实际膜片边缘，供 3D 与 2D 剖面绘图。窗口移出整张膜时返回空数组。
+  function windowOutline(o) {
+    if (!(o.windowHeight > 0)) return [];
+    const hu = dist(o.p1, o.p2) / 2, hv = sweepHalf(o);
+    const l = o.offsetU - o.windowHeight / 2, r = o.offsetU + o.windowHeight / 2;
+    const a = windowWidthAt(o, l) / 2, b = windowWidthAt(o, r) / 2;
+    if (!(a || b)) return [];
+    let poly = [[l, o.offsetV - a], [r, o.offsetV - b], [r, o.offsetV + b], [l, o.offsetV + a]];
+    for (const [k, sign, lim] of [[0, -1, hu], [0, 1, hu], [1, -1, hv], [1, 1, hv]]) {
+      const clipped = [];
+      for (let i = 0; i < poly.length; i++) {
+        const p = poly[i], q = poly[(i + 1) % poly.length];
+        const dp = sign * p[k] - lim, dq = sign * q[k] - lim;
+        if (dp <= 0) clipped.push(p);
+        if ((dp > 0) !== (dq > 0)) {
+          const t = dp / (dp - dq);
+          clipped.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+        }
+      }
+      poly = clipped;
+    }
+    return poly;
+  }
+
+  reg('windowFilm', {
+    cat: 'blocker', placement: 'line', icon: '▢', label: '开窗遮光膜',
+    create: (p = {}) => ({
+      type: 'windowFilm',
+      p1: p.p1 || { x: -150, y: 0 }, p2: p.p2 || { x: 150, y: 0 },
+      enabled: p.enabled ?? true, panelWidth: p.panelWidth ?? 320,
+      shape: p.shape ?? 'rect', windowHeight: p.windowHeight ?? 90,
+      windowWidth: p.windowWidth ?? 160, endWidth: p.endWidth ?? 200,
+      offsetU: p.offsetU ?? 0, offsetV: p.offsetV ?? 0,
+      intersect: filmIntersect,
+      interact(ray, hit) {
+        const f = panelFrame(this), diff = sub(hit.point, f.c);
+        const u = dot(diff, f.u), v = dot(diff, f.v), w = windowWidthAt(this, u);
+        const open = w > 0 && Math.abs(v - this.offsetV) <= w / 2 + EPS;
+        return filmPass(ray, hit, { u, v, transmission: open ? 1 : 0 });
+      },
+    }),
+  });
+
   reg('blocker', {
     cat: 'blocker', placement: 'line', icon: '▮', label: '遮挡块',
     create: (p = {}) => ({
@@ -2649,6 +2890,7 @@
      所以 2D 基线行为不受影响。 */
   function sweepHalf(o) {
     if (!o) return 60;
+    if (Number.isFinite(o.panelWidth)) return Math.max(0.001, o.panelWidth) / 2;
     if (o.p1 && o.p2 && isFinite(o.p1.x) && isFinite(o.p2.x)) {
       return Math.max(20, Math.hypot(o.p2.x - o.p1.x, o.p2.y - o.p1.y) / 2);
     }
@@ -2662,12 +2904,14 @@
     return 60;
   }
 
-  // 把元件的 2D 几何平移到锚点为原点（棱柱求交要用）；缓存按锚点失效
+  // 把元件平移到锚点为原点。同一轮追迹复用局部副本，下一轮会清除。
+  // 独立调用 intersect3 时，同样检查薄膜的启用状态和一端相对中心的位置。
   function local2d(o) {
     const A = center2d(o);
     if (LOCAL_WM) {
       const c = LOCAL_WM.get(o);
-      if (c && c.ax === A.x && c.ay === A.y) return c.obj;
+      if (c && c.ax === A.x && c.ay === A.y && c.obj.enabled === o.enabled &&
+          (!o.p1 || (c.obj.p1 && c.obj.p1.x === o.p1.x - A.x && c.obj.p1.y === o.p1.y - A.y))) return c.obj;
     }
     // 平移时不能只留 x/y：顶点上还挂着 arc 标记（圆弧段靠它认），丢了就会把弧当成弦
     const sh = (p) => (p && isFinite(p.x)) ? Object.assign({}, p, { x: p.x - A.x, y: p.y - A.y }) : p;
@@ -2945,7 +3189,7 @@
       c.interact = (ray, hit, scene) => (o.type === 'louver1'
         ? louver1Interact(ray, hit, c, f.e3, scene)
         : louverInteract(ray, hit, c, f.e3, scene));
-    } else if (POL3_TYPES[o.type] || REFLECT3_TYPES[o.type]) {
+    } else if (POL3_TYPES[o.type] || REFLECT3_TYPES[o.type] || isFilm(o)) {
       /* 偏振元件在 3D 里必须自己算：棱柱那条路径会把 S 摘掉（局部 2D 法线丢了面外分量），
          偏振片的 Mueller 就白算了。它们的「轴」是板面内的方向  cos(a)·t + sin(a)·e3，
          3D 里同样定义良好，所以直接复用 2D 的 interact —— this 指向代理，
@@ -3058,6 +3302,7 @@
   function emit3(o, S) {
     const use3 = !S || S.emit3d !== false;
     const t = o.type;
+    if (t === 'lcdSource') return lcdEmit(o, S, true);
     if (use3 && (t === 'pointSource' || t === 'angleSource')) return coneSource3(o, S);
     if (use3 && t === 'beam' && !(o.emisAngle > 0)) return columnBeam3(o, S);
     const seeds = (typeof o.emit === 'function' ? o.emit(S) : null) || [];
@@ -3066,6 +3311,65 @@
       out.push(Object.assign({}, s, { origin: P3(o, s.origin), dir: D3(o, s.dir) }));
     }
     return out;
+  }
+
+  /* LCD 的空中像是无拦截的诊断层。只统计实际逃逸且在正交百叶两层各撞壁
+     奇数次的光，并校验出射半直线确实经过该发光点关于板面的对称点。
+     这允许光路中有膜片和偏振器，额外转向、绕板、截断均不能凭空产生亮点。 */
+  function lcdAnalysis(sources, rays, maxDepth) {
+    const points = [], groups = new Map(), boards = new Map();
+    const stats = { sources: sources.size, cells: 0, lit: 0, emitted: 0, focused: 0,
+      stray: 0, missed: 0, blocked: 0, focusedPower: 0, strayPower: 0, points };
+    for (const seeds of sources.values()) {
+      stats.emitted += seeds.length;
+      stats.cells += new Set(seeds.map(s => s.origin)).size;
+    }
+    const lit = new Set();
+    for (const r of rays) {
+      const seed = sources.get(r.src)?.[r.idx];
+      if (!seed) continue;
+      if (!r.escaped || r.depth >= maxDepth) { r.lcdPath = 'blocked'; stats.blocked++; continue; }
+      const hits = r.events.filter(ev => ev.obj.type === 'louver');
+      const ev = hits[0];
+      if (!ev) stats.missed++;
+      if (hits.length === 1 && ev.louver?.layers.length === 2 &&
+          ev.louver.layers.every(layer => layer.count % 2 === 1)) {
+        if (!boards.has(ev.obj)) boards.set(ev.obj, panelFrame(ev.obj, true));
+        const f = boards.get(ev.obj);
+        const image = sub(seed.origin, mul(f.n, 2 * dot(sub(seed.origin, f.c), f.n)));
+        const a = r.points[r.points.length - 2], d = norm(sub(r.points[r.points.length - 1], a));
+        const t = dot(sub(image, a), d);
+        const p = add(a, mul(d, t));
+        if (t > EPS && dist(image, p) <= 1e-7 * Math.max(1, t)) {
+          r.lcdPath = 'focus'; stats.focused++; stats.focusedPower += r.brightness;
+          lit.add(seed.origin);
+          if (!groups.has(ev.obj)) groups.set(ev.obj, new Map());
+          const cells = groups.get(ev.obj);
+          if (!cells.has(seed.origin)) {
+            const { color, size, u, v } = seed.lcd;
+            const cell = { p, color, size, u, v, src: r.src, power: 0, count: 0 };
+            cells.set(seed.origin, cell);
+            points.push(cell);
+          }
+          const cell = cells.get(seed.origin);
+          cell.power += r.brightness; cell.count++;
+          continue;
+        }
+      }
+      r.lcdPath = 'stray'; stats.stray++; stats.strayPower += r.brightness;
+    }
+    stats.lit = lit.size;
+    // 视图抽样只影响画出的折线，像点和统计始终使用全量路径。
+    let j = 0;
+    const step = Math.max(1, Math.ceil(stats.focused / 36));
+    for (const r of rays) if (r.lcdPath === 'focus' && j++ % step === 0) r.lcdGuide = true;
+    return stats;
+  }
+
+  function lcdRayVisible(ray, mode) {
+    if (!ray.lcdPath || !mode || mode === 'all') return true;
+    if (mode === 'guide') return !!ray.lcdGuide;
+    return ray.lcdPath === mode;
   }
 
   /* ===================== 追踪主循环 ===================== */
@@ -3092,6 +3396,10 @@
     /* 3D 分支：同一套主循环，只把「发射 / 求交 / 交互」三处换成升维版本。
        2D 分支走的仍是原来的对象与方法，行为逐位不变。 */
     const is3 = !!scene.dim3;
+    // 原地旋转、等中心缩放、启停膜片和更改参数都不一定移动锚点。
+    if (is3 && LOCAL_WM) for (const o of scene.objects) LOCAL_WM.delete(o);
+    const lcdSources = new Map();
+    const films = scene.objects.filter(o => isFilm(o) && o.enabled && !o.passive).map(o => ({ o, f: panelFrame(o, is3) }));
     const _p3 = is3 ? new Map() : null;
     const asObj3 = (o) => {
       if (!is3) return o;
@@ -3105,6 +3413,7 @@
       const o = scene.objects[si];
       if (o.isSource && typeof o.emit === 'function') {
         const seeds = (is3 ? emit3(o, S) : o.emit(S)) || [];
+        if (is3 && o.type === 'lcdSource') lcdSources.set(si, seeds);
         for (let j = 0; j < seeds.length; j++) {
           const s = seeds[j];
           const sp = { s: s.bs !== undefined ? s.bs : s.brightness * 0.5, p: s.bp !== undefined ? s.bp : s.brightness * 0.5 };
@@ -3139,13 +3448,20 @@
         out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth, events: r.events });
         continue;
       }
-      let best = null;
+      let best = films.length ? contactFilm(r, films) : null;
       for (const o of scene.objects) {
+        if (best?.t === 0) break;
         if (o.passive) continue;
         if (o.isSource) continue;
         if (typeof o.intersect !== 'function') continue;
         const h = is3 ? intersect3(o, r.origin, r.dir) : o.intersect(r.origin, r.dir);
-        if (h && h.t > 1e-6 && (!best || h.t < best.t)) best = { ...h, obj: o };
+        if (!h || !(h.t > 1e-6)) continue;
+        // 共面贴膜约定在百叶出光侧，元件的创建顺序不影响结果。
+        if (best && Math.abs(h.t - best.t) <= EPS) {
+          if (isBladePanel(best.obj) && isFilm(o)) continue;
+          if (isBladePanel(o) && isFilm(best.obj)) best = null;
+        }
+        if (!best || h.t < best.t) best = { ...h, obj: o };
       }
       if (!best) {
         out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth, events: r.events });
@@ -3162,6 +3478,7 @@
         depth: r.depth, brightness: r.brightness, S: r.S ? r.S.slice() : null,
         branch: children ? children.length : 0,
         ...(children?.[0]?.louver ? { louver: children[0].louver } : {}),
+        ...(best.film ? { film: best.film } : {}),
         ...(children?.[0]?.waveplate ? { waveplate: children[0].waveplate } : {}),
       }]);
       if (!children || children.length === 0) {
@@ -3197,7 +3514,9 @@
        truncated = 未被追踪的排队分支数（head 之后的全部，包括还没判断是否低于截断线的），
        budget 一并返回，界面提示才不会读到另一份默认值。 */
     const truncated = queue.length - head;
-    return { rays: out, rayCount: n, hits: hitLog, pruned, truncated, budget: maxRays };
+    const result = { rays: out, rayCount: n, hits: hitLog, pruned, truncated, budget: maxRays };
+    if (lcdSources.size) result.lcd = lcdAnalysis(lcdSources, out, maxDepth);
+    return result;
   }
 
   /* ===================== 视图模式：延长线 / 像点 / 观察者 =====================
@@ -3504,6 +3823,7 @@
     // 3D 扩展层
     frame3, P3, L3, D3, center2d, revAxis2d, axisCoords, intersect3, intersect3Rev, intersect3Prism,
     isPrism, sweepHalf, local2d, prismInteract3, proxy3, emit3, cross3,
+    panelFrame, panelPoint, lcdGrid, lcdRayVisible, controlResponse, windowWidthAt, windowOutline,
     REV_TYPES, REV_REFRACT, revInteract3, pathPolyline,
     louverInteract, louverTau, louverHalfAngle, louverBounceCount, louverFrame, LOUVER_RHO,
     louver1Interact, louver1Frame, aluminumIndex, louverReflection, waveplateResponse,

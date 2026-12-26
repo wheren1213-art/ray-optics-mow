@@ -46,6 +46,7 @@
          点光源 spread=360 则是整球；关掉则退回「平面扇」——光扇与 2D 逐点一致，用于对照。
          注意 3D 视图里把网格画成水平参考面，与这里的开关无关。 */
       emit3d: true,
+      lcdView: 'all',
       // 视图层级：2d 是 z=0 平面上的正交视图，3d 是同一场景的透视观察。
       // 两者读同一份 objects / 同一个引擎，3D 只换渲染与相机。
       view: '2d',
@@ -252,7 +253,55 @@
     k: 'wallMedium', t: 'num', min: 1, max: 4, step: 0.01, label: '壁前介质 n', realisticOnly: true,
     tip: '光撞到铝层前所在介质的折射率。玻璃可先取 1.50，空气取 1.00。只影响壁面反射。'
   };
+  const PANEL_TYPES = ['lcdSource', 'controlFilm', 'windowFilm'];
+  const FILM_COMMON = [
+    { k: 'enabled', t: 'bool', label: '启用膜片' },
+    { k: 'panelWidth', t: 'num', label: '膜宽 V', min: 0.001, tip: '整张膜沿局部纵深的尺寸。外缘以外的光从旁边通过。' },
+  ];
+  const LCD_SCHEMA = [
+    { k: 'panelWidth', t: 'num', label: '屏宽 V', min: 0.001 },
+    { k: 'flip', t: 'bool', label: '翻转发光面' },
+    { k: 'pattern', t: 'select', label: '显示内容', options: [
+      { v: 'white', label: '整屏白场' }, { v: 'frame', label: '边框 + 十字' },
+      { v: 'checker', label: '棋盘格' }, { v: 'image', label: '本地图片' },
+    ] },
+    { k: 'cols', t: 'num', label: '采样列数', min: 1, max: 64, integer: true, tip: '宽度方向 1–64 列，3D 生效' },
+    { k: 'rows', t: 'num', label: '采样行数', min: 1, max: 36, integer: true, tip: '沿 p1→p2 采样 1–36 行' },
+    { k: 'samples', t: 'num', label: '每点方向数', min: 1, max: 512, integer: true, tip: '1–512。上限由追迹预算和点数共同决定。' },
+    { k: 'spread', t: 'num', label: '上下张角(°)', min: 0, max: 179.8, tip: '沿屏高 U 的全角，0–179.8°' },
+    { k: 'spreadH', t: 'num', label: '左右张角(°)', min: 0, max: 179.8, tip: '沿屏宽 V 的全角，0–179.8°，3D 生效' },
+    { k: 'brightness', t: 'num', label: '白场总亮度', min: 0, tip: '整屏白场相对功率，增加采样数不增大总能量' },
+    { k: 'wavelength', t: 'num', label: '波长(nm)', min: 380, max: 780, colorOnly: true },
+    { k: 'polarization', t: 'select', label: '屏幕偏振', options: [
+      { v: 's', label: '线偏振 s（沿宽 V）' }, { v: 'p', label: '线偏振 p（沿高 U）' },
+      { v: 'linear', label: '线偏振（按角度）' }, { v: 'unpolarized', label: '未偏振' },
+      { v: 'circular', label: '圆偏振' },
+    ] },
+    { ...POL_EXTRA[0], tip: 'U 为 0°，V 为 90°。选 s 或 p 时在该基准上叠加偏振角。' },
+    POL_EXTRA[1],
+  ];
+
   const SCHEMA = {
+    lcdSource: LCD_SCHEMA,
+    controlFilm: [
+      ...FILM_COMMON,
+      { k: 'viewAngle', t: 'num', label: '全视角(°)', min: 0.1, max: 180, tip: '主截面两侧的截止角之差，0.1–180°，以空气中的角度标定' },
+      { k: 'bias', t: 'num', label: '偏角(°)', min: -89, max: 89, tip: '峰值透过方向，沿控光方向偏转为正，范围 ±89°' },
+      { k: 'axis', t: 'num', label: '控光方向(°)', tip: '0° 沿膜高 U 限角，90° 沿膜宽 V 限角。栅线与控光方向垂直。' },
+      { k: 'filmIndex', t: 'num', label: '膜内折射率', min: 1, tip: '用于折算膜内横向走离。平行表面出射方向保持不变。' },
+      { k: 'peak', t: 'num', label: '峰值透过率', min: 0, max: 1, tip: '0–1，1 表示中心方向无损' },
+    ],
+    windowFilm: [
+      ...FILM_COMMON,
+      { k: 'shape', t: 'select', label: '窗口形状', options: [
+        { v: 'rect', label: '矩形' }, { v: 'trapezoid', label: '梯形' },
+      ] },
+      { k: 'windowHeight', t: 'num', label: '窗口高 U', min: 0 },
+      { k: 'windowWidth', t: 'num', label: '窗口宽 V', min: 0, tip: '梯形时指靠 p1 端的开口宽度' },
+      { k: 'endWidth', t: 'num', label: '另端宽 V', min: 0, tip: '梯形靠 p2 端的开口宽度' },
+      { k: 'offsetU', t: 'num', label: '中心偏移 U', tip: '从膜中心沿 p1→p2 平移' },
+      { k: 'offsetV', t: 'num', label: '中心偏移 V', tip: '从膜中心沿局部纵深方向平移' },
+    ],
     singleRay: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)', colorOnly: true }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
     pointSource: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'spread', t: 'num', min: 1, max: 360, step: 1, label: '发散角(°)' }, { k: 'rot', t: 'num', min: -360, max: 360, step: 1, label: '旋转角(°)' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
     angleSource: [{ k: 'rot', t: 'num', min: -360, max: 360, step: 1, label: '中心朝向(°)' }, { k: 'spread', t: 'num', min: 1, max: 360, step: 1, label: '上下张角(°)', tip: '元件平面内的总张角：2D 里看到的就是这张扇面，3D 里是椭圆锥的竖直半轴（＝上下张角的一半）。' }, { k: 'spreadH', t: 'num', min: 0, max: 360, step: 1, label: '左右张角(°)', tip: '垂直于元件平面的纵深总张角，只在 3D 里体现：它决定光锥在纵深方向张开多大。等于「上下张角」时是正圆锥；比它小是扁锥；0 则所有光线都落回元件平面，成为一层平光片。' }, { k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
@@ -373,6 +422,8 @@
 
   /* ============================ 元件添加 ============================ */
   function commit(obj) {
+    if (obj.type === 'lcdSource' && !state.objects.some(o => o.type === 'lcdSource' || o.type === 'louver'))
+      state.settings.lcdView = 'all';
     if (!obj.name) obj.name = uniqueName(obj.type);
     state.objects.push(obj);
     pushHistory();
@@ -628,6 +679,7 @@
   const POINT_TYPES = ['pointSource', 'angleSource', 'textLabel'];
   // 两端点线段型
   const SEG_TYPES = ['mirror', 'idealLens', 'idealMirror', 'planeInterface', 'beamSplitter', 'grating',
+    ...PANEL_TYPES,
     'blocker', 'aperture', 'detector', 'lineArrow', 'ruler', 'singleRay', 'beam', 'louver', 'louver1',
     'polarizer', 'waveplate'];
   // 两端点 + 拱高（贝塞尔曲线）型
@@ -887,6 +939,17 @@
       }
       if (e.button !== 0) return;              // 其余键不参与选择
 
+      if (PANEL_TYPES.includes(state.tool)) {
+        const p = V.onBasePlane(sp, W, H);
+        if (!p) { setCamPreset('iso'); return; }
+        if (state.pending) {
+          if (O.vec.dist(state.pending.obj.p1, p) > 0.01) finishPending(p, e.shiftKey);
+        } else {
+          addObject(state.tool, p);
+          render();
+        }
+        return;
+      }
       const hit = V.pickAt(sp, 10);
       if (hit) {
         canvas.style.cursor = 'pointer';
@@ -1013,6 +1076,15 @@
       if (state.box3) { state.box3.b = sp; render(); return; }
       if (V && V.dragging()) { if (V.onMove(e, sp)) render(); return; }
       if (!V || sp.x < 0 || sp.y < 0 || sp.x > W || sp.y > H) return;
+      if (PANEL_TYPES.includes(state.tool)) {
+        canvas.style.cursor = 'crosshair';
+        const p = V.onBasePlane(sp, W, H);
+        if (state.pending && p) {
+          state.pending.obj.p2 = e.shiftKey ? orthoPoint(p, state.pending.obj.p1) : p;
+          render();
+        }
+        return;
+      }
       if (state.tool === 'rayProbe') {
         // 探测光线时不拾取元件：清掉悬停高亮，光标保持十字/指针
         if (state.hover) { state.hover = null; render(); }
@@ -1980,6 +2052,57 @@
   /* 元件绘制。每个分支都对齐原版 draw() 的形态：
      线条（无描边的只填充玻璃）、点标记用方块、装饰性辅助线（刻度/圆心/轴线）
      一概不加 —— 那些是之前自己加的，和原版长得不一样。 */
+  function drawPanel2(o, hl) {
+    const f = O.panelFrame(o), scale = state.cam.scale || 1;
+    const at = u => O.panelPoint(f, u, 0);
+    const h = f.height / 2;
+    const c = hl || (o.type === 'lcdSource' ? T().source : o.type === 'controlFilm' ? '#17b9a2' : '#be87ef');
+    const vec = O.vec;
+    ctx.save();
+    if (o.enabled === false) { ctx.setLineDash([5, 5]); ctx.globalAlpha = 0.45; }
+    if (o.type === 'windowFilm') {
+      const poly = O.windowOutline(o), cuts = [];
+      for (let i = 0; i < poly.length; i++) {
+        const [u, v] = poly[i], [x, y] = poly[(i + 1) % poly.length];
+        if (v === 0) cuts.push(u);
+        if (v * y < 0) cuts.push(u + (x - u) * v / (v - y));
+      }
+      if (cuts.length < 2) line(o.p1, o.p2, c, 5);
+      else {
+        const l = at(Math.min(...cuts)), r = at(Math.max(...cuts));
+        line(o.p1, l, c, 5); line(r, o.p2, c, 5);
+        ctx.setLineDash([3, 5]); line(l, r, c, 1); ctx.setLineDash([]);
+        dot(l, 3, c); dot(r, 3, c);
+      }
+    } else {
+      const lcd = o.type === 'lcdSource';
+      line(o.p1, o.p2, c, lcd ? 4 : 2);
+      if (!lcd) {
+        const count = Math.min(96, Math.ceil(h * scale / 6));
+        for (let i = 0; i < count; i++) {
+          const p = at(h * ((2 * i + 1) / count - 1));
+          const tick = vec.add(vec.mul(f.n, 4 / scale), vec.mul(f.u, 2 / scale));
+          line(vec.sub(p, tick), vec.add(p, tick), c, 1);
+        }
+      }
+      // LCD 正面与控光峰值在 2D 里的投影
+      const angle = (lcd ? 0 : o.bias) * Math.PI / 180;
+      const normal = lcd && o.flip ? vec.mul(f.n, -1) : f.n;
+      const d = vec.add(vec.mul(normal, Math.cos(angle)), vec.mul(f.u, Math.sin(angle) * Math.cos((o.axis || 0) * Math.PI / 180)));
+      const tip = vec.add(f.c, vec.mul(d, 20 / scale));
+      line(f.c, tip, c, 1.5);
+      for (const side of [-1, 1]) line(tip, vec.add(tip, vec.mul(vec.rotate(d, side * 0.52), -6 / scale)), c, 1.6);
+    }
+    if (hl) {
+      const p = w2s(o.p2);
+      const text = o.type === 'lcdSource' ? 'LCD ' + fmtNum(o.panelWidth) + ' × ' + fmtNum(f.height)
+        : o.type === 'controlFilm' ? '全角 ' + o.viewAngle + '° · 偏角 ' + o.bias + '° · 方向 ' + o.axis + '°'
+        : '窗口 ' + fmtNum(o.windowWidth) + ' × ' + fmtNum(o.windowHeight);
+      ctx.font = '12px sans-serif'; ctx.fillStyle = c; ctx.fillText(text, p.x + 8, p.y - 10);
+    }
+    ctx.restore();
+  }
+
   function drawElement(obj, selected, hovered) {
     const s = state.cam.scale;
     const hl = selected ? T().select : hovered ? T().hover : null;
@@ -2010,6 +2133,11 @@
         sq({ x: obj.x + R * Math.sin(a), y: obj.y + R * Math.cos(a) }, SZ_DIR, hi(T().sourceDir));
         break;
       }
+      case 'lcdSource':
+      case 'controlFilm':
+      case 'windowFilm':
+        drawPanel2(obj, hl);
+        break;
       case 'beam': {
         /* 原版：一条"发光条"沿法向偏移 2px 画在一侧（宽 4px），
            口径本身画成 2px 的灰色挡板 —— 合起来才像一支有外壳的光束。 */
@@ -2318,6 +2446,7 @@
       const L = Math.hypot(dx, dy) || 1;
       return { x: dx / L, y: dy / L };
     }
+    if (obj.type === 'lcdSource') return O.vec.mul(O.panelFrame(obj).n, obj.flip ? -1 : 1);
     if (obj.type === 'beam') {
       const dx = obj.p2.x - obj.p1.x, dy = obj.p2.y - obj.p1.y;
       const L = Math.hypot(dx, dy) || 1;
@@ -2329,7 +2458,7 @@
 
   function sourceCenterOf(obj) {
     if (obj.type === 'singleRay') return obj.p1;
-    if (obj.type === 'beam') return { x: (obj.p1.x + obj.p2.x) / 2, y: (obj.p1.y + obj.p2.y) / 2 };
+    if (obj.type === 'beam' || obj.type === 'lcdSource') return O.vec.mid(obj.p1, obj.p2);
     return { x: obj.x, y: obj.y };
   }
 
@@ -2591,11 +2720,14 @@
     }
     const cutoff = state.settings.cutoff;
     let maxB = 0;
-    if (is3) for (const rr of lastResult.rays) { const b = rr.brightness || 0; if (b > maxB) maxB = b; }
+    if (is3) for (const rr of lastResult.rays) {
+      if (O.lcdRayVisible(rr, state.settings.lcdView)) maxB = Math.max(maxB, rr.brightness || 0);
+    }
     const lim = is3 ? rayLimOf(V) : 0;
     let best = null, bestD2 = Infinity, bestRel = -1;
     for (let i = 0; i < lastResult.rays.length; i++) {
       const ray = lastResult.rays[i];
+      if (is3 && !O.lcdRayVisible(ray, state.settings.lcdView)) continue;
       let rel;
       if (is3) {
         // 3D 渲染按「本次最亮光线」归一化亮度，这里用同一口径挑主光线
@@ -2692,6 +2824,13 @@
   }
 
   function rayOpticsDetails(ev, i) {
+    if (ev.film) {
+      const f = ev.film;
+      const info = f.angle === undefined
+        ? 'U ' + f.u.toFixed(2) + ' · V ' + f.v.toFixed(2) + (f.transmission ? ' · 窗口内' : ' · 黑框')
+        : '控光截面角 ' + f.angle.toFixed(2) + '°';
+      return '<div class="evm">' + info + ' · 透过率 <b>' + (100 * f.transmission).toFixed(2) + '%</b></div>';
+    }
     if (ev.waveplate) {
       return '<div class="evm">入射角 ' + ev.waveplate.angle.toFixed(2)
         + '° · 实际延迟 <b>' + ev.waveplate.retard.toFixed(3) + '°</b></div>';
@@ -2736,7 +2875,7 @@
     const evs = r.events || [];
     // 无损波片即使亮度相等，改波长或切换模型也会改变偏振读数。
     const key = JSON.stringify([sel.index, sel.src, sel.idx, r.brightness, r.wavelength, r.S,
-      evs.map(ev => [ev.S, ev.waveplate, ev.louver])]);
+      evs.map(ev => [ev.S, ev.waveplate, ev.louver, ev.film])]);
     if (key === rayPanelKey && el.innerHTML) return;
 
     const b0 = r.b0 > 0 ? r.b0 : r.brightness;
@@ -2907,6 +3046,11 @@
         } else {
           el.innerHTML = '光线探测器：<b>点击 3D 画面中的一条光线</b>查看它的信息与经过的全部元件 · <b>右键拖</b>旋转 · <b>中键/空格拖</b>平移 · <b>滚轮</b>缩放 · <b>Esc</b> 退出';
         }
+        return;
+      }
+      if (PANEL_TYPES.includes(state.tool)) {
+        el.textContent = TYPES[state.tool].label + ' · 在 z=0 平面上点击' + (state.pending ? '第二个端点' : '第一个端点') +
+          ' · Shift 横平竖直 · Esc 取消';
         return;
       }
       const n = state.selection.length;
@@ -3406,6 +3550,80 @@
 
   /* 3D 视图：与 2D 共用同一份 state.objects 与同一个引擎，只换相机与渲染。
      追踪走 O.trace3()，它内部只是把发射/求交/交互换成升维实现，主循环是同一个。 */
+  function showLCDComparison(s, grids) {
+    const panel = document.getElementById('lcdCompare');
+    if (!panel) return;
+    const grid = grids[0];
+    panel.hidden = grids.length !== 1 || !grid.full;
+    if (panel.hidden) return;
+    const o = state.objects.find(x => x.type === 'lcdSource');
+    const frame = O.panelFrame(o, true);
+    const draw = (id, points, energy) => {
+      const el = document.getElementById(id);
+      el.width = grid.cols; el.height = grid.rows;
+      const aspect = frame.width / Math.max(0.01, frame.height);
+      el.style.aspectRatio = String(aspect);
+      el.style.maxWidth = 'min(100%, ' + (144 * aspect) + 'px)';
+      const g = el.getContext('2d');
+      g.fillStyle = '#000'; g.fillRect(0, 0, grid.cols, grid.rows);
+      let max = 0;
+      if (energy) for (const p of points) max = Math.max(max, p.power);
+      for (const p of points) {
+        const x = Math.floor((p.v + 0.5) * grid.cols), y = Math.floor((p.u + 0.5) * grid.rows);
+        const scale = energy ? 255 * Math.sqrt(p.power / (max || 1)) / Math.max(1, ...p.color) : 1;
+        g.fillStyle = 'rgb(' + p.color.map(c => Math.round(c * scale)).join(',') + ')';
+        g.fillRect(x, y, 1, 1);
+      }
+    };
+    draw('lcdInput', o.brightness > 0 ? grid.points : [], false);
+    draw('lcdOutput', s.points, true);
+  }
+
+  let dockResult = null;
+  function updateLCDDock(result) {
+    const dock = document.getElementById('lcdDock');
+    if (!dock) return;
+    dock.style.display = result?.lcd ? '' : 'none';
+    if (!result?.lcd) { dockResult = null; return; }
+    const s = result.lcd, view = document.getElementById('lcdView');
+    if (view) view.value = state.settings.lcdView || 'all';
+    if (result === dockResult) return;
+    dockResult = result;
+    const coverage = document.getElementById('lcdCoverage'), counts = document.getElementById('lcdCounts');
+    if (coverage) coverage.textContent = '已命中像点 ' + s.lit + ' / ' + s.cells + '　发射 ' + s.emitted;
+    if (counts) {
+      const clipped = state.objects.filter(o => o.type === 'lcdSource').map(o => O.lcdGrid(o, state.settings, true));
+      showLCDComparison(s, clipped);
+      const sampling = clipped.map(g => g.count + (g.count < g.requested ? '（预算限采）' : '')).join('、');
+      counts.textContent = '汇聚 ' + s.focused + ' · 未汇聚 ' + s.stray + '（绕板 ' + s.missed + '）· 终止 ' + s.blocked +
+        '\n每点方向 ' + sampling + (state.settings.emit3d === false ? ' · 仅中剖面' : ' · 全空间统计');
+    }
+    // 薄膜贴在板上时容易互相遮挡，允许按名称直接选中，勾选框独立切换膜片。
+    const list = document.getElementById('lcdElements');
+    if (!list) return;
+    list.innerHTML = '';
+    const names = { lcdSource: 'LCD', controlFilm: '控光', louver: '百叶', windowFilm: '开窗' };
+    for (const o of state.objects) {
+      if (!names[o.type]) continue;
+      const wrap = document.createElement('span');
+      if (o.type === 'controlFilm' || o.type === 'windowFilm') {
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = o.enabled; cb.disabled = !!o.locked;
+        cb.title = '启用' + objLabel(o);
+        cb.onchange = () => { o.enabled = cb.checked; pushHistory(); renderProps(); render(); };
+        wrap.appendChild(cb);
+      }
+      const b = document.createElement('button');
+      b.textContent = names[o.type]; b.title = objLabel(o);
+      b.onclick = () => {
+        state.pending = null; setTool('select'); select(o); render();
+        const right = document.getElementById('right');
+        if (right) right.scrollTop = 0;
+      };
+      wrap.appendChild(b); list.appendChild(wrap);
+    }
+  }
+
   function render3d() {
     const V = typeof window !== 'undefined' ? window.View3D : null;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -3427,6 +3645,7 @@
       trace3Key = key;
     }
     const res = trace3Res;
+    updateLCDDock(res);
     lastResult = res;
     updateCutoffNote();
     updateBudgetNote(res);
@@ -3436,7 +3655,8 @@
        代价是每个选中元件一次 center2d + P3（纯算术），远小于追踪本身。 */
     syncPivot3();
     V.render({
-      ctx, W, H, objects: state.objects, theme: T(), result: res,
+      ctx, W, H, objects: state.objects, theme: T(), result: res, settings: state.settings,
+      preview: PANEL_TYPES.includes(state.pending?.type) ? state.pending.obj : null,
       selected: state.selection, hover: state.hover, box: state.box3,
       colorOf: rayTint3,     // 偏振着色：逐条光线按 Stokes 上色
     });
@@ -3510,6 +3730,9 @@
      与其让用户以为"选了没反应"，不如直接告诉他去哪儿看。 */
   function sync3dControls() {
     const on = is3dView();
+    const stat = document.getElementById('stat');
+    if (stat) stat.style.display = on ? 'none' : '';
+    if (!on) updateLCDDock(null);
     const row = document.getElementById('view3dRow');
     if (row) row.style.display = on ? '' : 'none';
     // 「3D 光源」只在 3D 里有意义（2D 永远是一把光扇）
@@ -3521,7 +3744,7 @@
       el.disabled = on;
       el.title = on ? why : '';
     };
-    dis('viewMode', '3D 视图只画光线折线；延长线 / 像点 / 观察者请在 2D 里看');
+    dis('viewMode', '通用像点、延长线与观察者使用 2D 模式。3D 的 LCD 像点在画布右下角切换。');
     dis('correctBrightness', '3D 视图用折线绘制，不走浮点光层；需要正确亮度请切回 2D');
     dis('colorMode', '同上，颜色叠加只在 2D 生效');
     dis('obsX', '观察者视图在 2D 里使用');
@@ -3787,6 +4010,59 @@
   }
 
   /* ============================ 属性面板 ============================ */
+  // 仅保留本地缩小后的像素，JSON 与撤销历史无需存放原始文件。
+  async function loadLCDImage(o, file, message) {
+    if (!file || o.locked) return;
+    let bitmap;
+    try {
+      if (!/^image\/(png|jpeg|webp|bmp)$/i.test(file.type)) throw new Error('请选择 PNG、JPEG、WebP 或 BMP 文件');
+      bitmap = await createImageBitmap(file);
+      if (!state.objects.includes(o) || o.locked) return;
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 72;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(bitmap, 0, 0, c.width, c.height);
+      const bytes = g.getImageData(0, 0, c.width, c.height).data;
+      const rgb = [];
+      for (let i = 0; i < bytes.length; i += 4) rgb.push((bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2]);
+      o.image = { w: c.width, h: c.height, rgb };
+      o.pattern = 'image';
+      pushHistory(); renderProps(); render();
+    } catch (err) {
+      message.textContent = '读取图片失败，' + err.message;
+    } finally {
+      if (bitmap) bitmap.close();
+    }
+  }
+
+  function panelHelp(panel, o) {
+    const note = document.createElement('div');
+    note.className = 'phint';
+    if (o.type === 'lcdSource') {
+      const file = document.createElement('input');
+      file.type = 'file'; file.accept = 'image/png,image/jpeg,image/webp,image/bmp'; file.style.display = 'none';
+      file.onchange = () => loadLCDImage(o, file.files[0], note);
+      const b = document.createElement('button'); b.className = 'mini'; b.disabled = !!o.locked;
+      b.textContent = o.image ? '更换 LCD 图片' : '导入 LCD 图片';
+      b.onclick = () => file.click();
+      panel.appendChild(file); panel.appendChild(b);
+      if (o.image) {
+        const remove = document.createElement('button'); remove.className = 'mini'; remove.disabled = !!o.locked;
+        remove.textContent = '移除图片';
+        remove.onclick = () => { o.image = null; if (o.pattern === 'image') o.pattern = 'white'; pushHistory(); renderProps(); render(); };
+        panel.appendChild(remove);
+      }
+      note.textContent = '沿 p1→p2 为屏高 U，纵深为屏宽 V。2D 取中剖面，3D 开启立体光源后取整屏。图片铺满屏幕，缩略像素随场景保存。图片颜色仅作标识，追迹使用设置的波长。';
+      if (o.pattern === 'image' && !o.image) note.textContent = '请导入图片。未导入时显示白场。' + note.textContent;
+    } else if (o.type === 'controlFilm') {
+      note.textContent = '吸收式单轴限角。0° 沿 p1→p2 限角，90° 沿纵深限角。偏角从 U×V 法线向该方向转为正。全视角是两侧截止角之差，峰值到两侧逐渐变暗。关闭启用可对照。';
+    } else {
+      note.textContent = 'U 沿 p1→p2，V 沿纵深。两个偏移量均从膜中心算起。透明窗口超出膜的部分裁掉，膜外可绕行。2D 虚线为 V=0 剖面透光段。';
+    }
+    panel.appendChild(note);
+  }
+
   function renderProps() {
     const panel = document.getElementById('props');
     if (!panel) return;
@@ -3837,6 +4113,7 @@
       const inp = document.createElement('input'); inp.type = 'number'; inp.step = step || 1;
       const cur = get();
       inp.value = fmtNum(cur);
+      if (o.locked) inp.disabled = true;
       inp.oninput = () => {
         const v = parseFloat(inp.value); if (!isFinite(v)) return;
         set(v); pushHistory('geo:' + label); render();
@@ -3898,12 +4175,13 @@
       gDer('中心 y', cy, v => { const d = v - cy(); o.verts.forEach(p => p.y += d); });
     }
     // 正交百叶 / 单层百叶的「平板尺寸」= p1→p2 的长度：直接给数值，改动时以板中心为基准向两侧伸缩
-    if ((o.type === 'louver' || o.type === 'louver1') && o.p1 && o.p2) {
-      gDer('平板尺寸', () => O.vec.dist(o.p1, o.p2), v => {
-        const L0 = O.vec.dist(o.p1, o.p2) || 1e-6;
-        const u = O.vec.mul(O.vec.sub(o.p2, o.p1), 1 / L0);
+    if ((o.type === 'louver' || o.type === 'louver1' || PANEL_TYPES.includes(o.type)) && o.p1 && o.p2) {
+      const sizeLabel = o.type === 'lcdSource' ? '屏高 U' : PANEL_TYPES.includes(o.type) ? '膜高 U' : '平板尺寸';
+      gDer(sizeLabel, () => O.vec.dist(o.p1, o.p2), v => {
+        const L0 = O.vec.dist(o.p1, o.p2);
+        const u = L0 > 0 ? O.vec.mul(O.vec.sub(o.p2, o.p1), 1 / L0) : { x: 1, y: 0 };
         const c = O.vec.mid(o.p1, o.p2);
-        const h = Math.max(1, Math.abs(v)) / 2;
+        const h = Math.max(PANEL_TYPES.includes(o.type) ? 0.001 : 1, Math.abs(v)) / 2;
         o.p1 = O.vec.sub(c, O.vec.mul(u, h));
         o.p2 = O.vec.add(c, O.vec.mul(u, h));
       });
@@ -3960,6 +4238,9 @@
     // ---- 光学参数 ----
     const fields = SCHEMA[o.type] || [];
     const visible = fields.filter(f =>
+      !(f.k === 'endWidth' && o.shape !== 'trapezoid') &&
+      !(o.type === 'lcdSource' && f.k === 'polHand' && o.polarization !== 'circular') &&
+      !(o.type === 'lcdSource' && f.k === 'polAngle' && !['s', 'p', 'linear'].includes(o.polarization)) &&
       !(f.csvOnly && !o.customBrightness) &&
       !(f.realisticOnly && !state.settings.polRealistic) &&
       !(f.metalOnly && ((o.refIndex || 0) > 1)) &&
@@ -4013,7 +4294,11 @@
           }
           sel.value = o[f.k] ?? (f.options && f.options[0] && f.options[0].v);
           if (o.locked) sel.disabled = true;
-          sel.onchange = () => { o[f.k] = sel.value; pushHistory('opt:' + f.k); render(); };
+          sel.onchange = () => {
+            o[f.k] = sel.value; pushHistory('opt:' + f.k);
+            if (PANEL_TYPES.includes(o.type)) renderProps();
+            render();
+          };
           row.appendChild(sel);
         } else {
           const mul = f.rad ? Math.PI / 180 : 1;
@@ -4026,12 +4311,17 @@
           errEl = document.createElement('div');
           errEl.className = 'errbox'; errEl.style.display = 'none';
           inp.oninput = () => {
-            const ok = applyNumInput(o, f.k, inp.value, mul, null);
+            const limit = PANEL_TYPES.includes(o.type) ? v =>
+              Math.max(f.min ?? -Infinity, Math.min(f.max ?? Infinity, f.integer ? Math.round(v) : v)) : null;
+            const ok = applyNumInput(o, f.k, inp.value, mul, limit);
             inp.classList.toggle('bad', !ok);
             inp.classList.toggle('is-expr', exprSrc(o, f.k) !== null);
             errEl.style.display = ok ? 'none' : 'block';
             errEl.textContent = ok ? '' : errText(o, f.k);
             if (ok) { pushHistory('opt:' + f.k); render(); }
+          };
+          if (PANEL_TYPES.includes(o.type)) inp.onchange = () => {
+            if (exprSrc(o, f.k) === null && !o.error) inp.value = fmtNum(o[f.k]);
           };
           row.appendChild(inp);
         }
@@ -4039,6 +4329,8 @@
         if (errEl) panel.appendChild(errEl);
       }
     }
+
+    if (PANEL_TYPES.includes(o.type)) panelHelp(panel, o);
 
     // ---- 参数曲线分段（paramMirror / paramGlass）----
     if (o.type === 'paramMirror' || o.type === 'paramGlass') {
@@ -4172,6 +4464,9 @@
   /* ============================ 工具栏（按原版分类） ============================ */
   function setTool(t) {
     state.tool = t;
+    // 定端点时让出整个画布，防止展开的对照图截获第二次点击。
+    const dock = document.getElementById('lcdDock');
+    if (dock) dock.hidden = PANEL_TYPES.includes(t);
     state.hover = null;
     document.querySelectorAll('.tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
     canvas.style.cursor = t === 'select' ? 'default' : (t === 'rayProbe' ? 'pointer' : 'crosshair');
@@ -4223,7 +4518,11 @@
     b.className = 'tool'; b.dataset.tool = k;
     b.innerHTML = `<span class="ic">${def.icon || ''}</span><span>${def.label}</span>`;
     b.title = def.label;
-    b.onclick = () => { setTool(k); state.pending = null; };
+    b.onclick = () => {
+      state.pending = null;
+      if (is3dView() && !PANEL_TYPES.includes(k)) setView('2d');
+      setTool(k);
+    };
     return b;
   }
 
@@ -4375,6 +4674,10 @@
     document.getElementById('showGrid').onchange = e => { s.showGrid = e.target.checked; render(); };
     const e3 = document.getElementById('emit3d');
     if (e3) e3.onchange = e => { s.emit3d = !!e.target.checked; trace3Res = null; render(); };
+    const lcd = document.getElementById('lcdView');
+    if (lcd) lcd.onchange = () => {
+      s.lcdView = lcd.value; state.raySel = null; renderRayPanel(); render(); scheduleAutosave();
+    };
     const thSel = document.getElementById('themeSel');
     if (thSel) thSel.onchange = e => applyTheme(e.target.value);
     const cbEl = document.getElementById('correctBrightness');
@@ -4409,7 +4712,11 @@
     syncAlignButtons();
     const copyBtn = document.getElementById('copyBtn');
     if (copyBtn) copyBtn.onclick = () => duplicateSelection();
-    document.getElementById('resetView').onclick = () => { state.cam = { x: -50, y: 0, scale: 1 }; render(); };
+    document.getElementById('resetView').onclick = () => {
+      state.cam = { x: -50, y: 0, scale: 1 };
+      if (is3dView()) setCamPreset(state.objects.some(o => o.type === 'lcdSource') ? 'lcd' : 'iso');
+      else render();
+    };
     document.getElementById('saveBtn').onclick = saveScene;
     const ry = document.getElementById('restoreYes');
     if (ry) ry.onclick = acceptRestore;
@@ -4419,6 +4726,8 @@
     document.getElementById('fileInput').onchange = loadScene;
     document.getElementById('pngBtn').onclick = exportPNG;
     document.getElementById('demoBtn').onclick = loadDemo;
+    const lcdDemo = document.getElementById('lcdDemoBtn');
+    if (lcdDemo) lcdDemo.onclick = loadLCDDemo;
     const cdBtn = document.getElementById('circDemoBtn');
     if (cdBtn) cdBtn.onclick = loadCircularDemo;
     const clcBtn = document.getElementById('clcDemoBtn');
@@ -4529,7 +4838,8 @@
     const data = pendingRestore.data;
     try {
       state.objects = (data.objects || []).map(o => rehydrate(o)).filter(Boolean);
-      if (data.settings) Object.assign(state.settings, { sourceWavelengths: false }, data.settings);
+      if (data.settings) Object.assign(state.settings, { sourceWavelengths: false, lcdView: 'all' }, data.settings);
+      restoreView();
       if (data.cam) state.cam = data.cam;
       state.hover = null; state.selection = []; state.selected = null;
       state.pending = null; state.drag = null; state.box = null;
@@ -4575,7 +4885,8 @@
         const data = JSON.parse(r.result);
         // JSON 不保存函数：按 type 用 create() 重建，恢复 emit/intersect/interact 方法
         state.objects = (data.objects || []).map(o => rehydrate(o)).filter(Boolean);
-        if (data.settings) Object.assign(state.settings, { sourceWavelengths: false }, data.settings);
+        if (data.settings) Object.assign(state.settings, { sourceWavelengths: false, lcdView: 'all' }, data.settings);
+        restoreView();
         if (data.cam) state.cam = data.cam;
         state.hover = null; state.selection = []; state.selected = null;
         pushHistory();
@@ -4586,6 +4897,20 @@
     r.readAsText(f);
     e.target.value = '';
   }
+  function restoreView() {
+    trace3Res = null;
+    state.pending = null; state.raySel = null;
+    const V = window.View3D;
+    if (V) {
+      V.enabled = is3dView();
+      if (is3dView()) {
+        if (state.objects.some(o => o.type === 'lcdSource')) V.setPreset('lcd');
+        V.fit(state.objects);
+      }
+    }
+    syncViewTabs();
+  }
+
   function syncGlobals() {
     const dens = activeDensity();
     document.getElementById('rayDensity').value = dens;
@@ -4615,6 +4940,45 @@
   }
 
   /* ============================ 默认演示场景 ============================ */
+  function lcdDemoObjects() {
+    // 示例单位 mm。屏的局部宽度沿 Z，坐标 y 向下。窗口贴近正交百叶的出光面。
+    const a = 37.7 * Math.PI / 180;
+    const u = { x: Math.cos(a), y: Math.sin(a) }, n = { x: u.y, y: -u.x };
+    const ends = (length, gap) => {
+      const c = O.vec.add({ x: 0, y: 200 }, O.vec.mul(n, gap));
+      const v = O.vec.mul(u, length / 2);
+      return { p1: O.vec.sub(c, v), p2: O.vec.add(c, v) };
+    };
+    return [
+      TYPES.lcdSource.create({ ...ends(90, 0), panelWidth: 160, rows: 9, cols: 16,
+        samples: 96, spread: 70, spreadH: 70, polarization: 's' }),
+      TYPES.controlFilm.create({ ...ends(100, 1), panelWidth: 170, viewAngle: 48, axis: 90 }),
+      TYPES.louver.create({ p1: { x: -160, y: 0 }, p2: { x: 380, y: 0 },
+        thickness: 3, spacing: 0.3, azimuth: 45, wallMedium: 1.5 }),
+      TYPES.windowFilm.create({ p1: { x: -160, y: -0.5 }, p2: { x: 380, y: -0.5 },
+        panelWidth: 540, offsetU: 50.5627, offsetV: 0, shape: 'trapezoid',
+        windowHeight: 176.08533, windowWidth: 278.1368, endWidth: 337.0683 }),
+    ];
+  }
+
+  function loadLCDDemo() {
+    state.objects = lcdDemoObjects();
+    for (const o of state.objects) o.name = uniqueName(o.type);
+    state.cam = { x: 90, y: 0, scale: 1 };
+    Object.assign(state.settings, {
+      mode: 'rays', emit3d: true, view: '3d', lcdView: 'guide', polRealistic: true,
+      simulateColors: false, polColor: false, sourceWavelengths: true,
+      defaultWavelength: 550, cutoff: 1e-4, maxDepth: 40, maxRays: 80000,
+    });
+    state.pending = null; state.hover = null;
+    setTool('select'); setSelection([]);
+    trace3Res = null;
+    if (window.View3D) window.View3D.setPreset('lcd');
+    pushHistory(); syncGlobals(); setView('3d');
+    const right = document.getElementById('right');
+    if (right) right.scrollTop = 0;
+  }
+
   function loadDemo() {
     state.objects = [
       TYPES.pointSource.create({ x: -260, y: 0, brightness: 1, wavelength: 550 }),
@@ -4710,7 +5074,8 @@
       effectiveColorMode, rayRelCorrect, toneMapLightLayer, THEMES, lightLayerInfo,
       // 绘制形态（测试用：直接调单个元件的绘制分支）
       drawElement, halfPlaneQuad, rayPts, glassFillOf, gratingDash,
-      drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo, loadCLCDemo,
+      drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo, loadCLCDemo, loadLCDDemo,
+      get lastResult() { return lastResult; },
       // 3D：视图切换与相机
       setView, is3dView, render3d, syncViewTabs, bindViewTabs,
       setCamPreset, sync3dControls, syncPivot3,
@@ -4725,7 +5090,8 @@
   applyTheme(state.settings.theme || 'dark', { render: false });   // 同步面板 CSS 变量
   syncGlobals();
   setTool('select');
-  loadDemo();
+  if (window.location?.hash === '#lcd') loadLCDDemo();
+  else loadDemo();
   // 以演示场景作为撤销基线；这一步不写盘，防止把上次会话的存档冲掉
   history.stack = []; history.idx = -1; history.key = null;
   pushHistory();

@@ -130,6 +130,7 @@ for (const id of ['hint', 'stat', 'props', 'rayPanel', 'tools', 'rayDensity', 'r
   'cutoff', 'cov', 'covNote', 'budgetNote', 'showGrid', 'clearBtn', 'undoBtn', 'redoBtn', 'copyBtn', 'resetView',
   'alignLeft', 'alignHCenter', 'alignRight', 'alignTop', 'alignVCenter', 'alignBottom',
   'saveBtn', 'loadBtn', 'fileInput', 'pngBtn', 'demoBtn', 'circDemoBtn', 'clcDemoBtn',
+  'lcdDemoBtn', 'lcdDock', 'lcdView', 'lcdCounts', 'lcdElements', 'lcdCoverage',
   'restoreBar', 'restoreNote', 'restoreYes', 'restoreNo',
   'viewMode', 'obsBox', 'obsX', 'obsY', 'obsR', 'emit3d', 'emit3dRow',
   'themeSel', 'correctBrightness', 'colorMode', 'colorModeRow', 'polColor', 'polLegendRow',
@@ -2482,7 +2483,7 @@ function panelButton(text) {
   {
     const T = app.TYPES;
     const names = Object.keys(T);
-    check('偏振: 元件总数 = 37（原 33 + 偏振片 + 波片 + 圆偏振片 + CLC 圆偏振片）', names.length === 37, String(names.length));
+  check('元件总数 = 40（含 LCD、控光膜和开窗遮光膜）', names.length === 40, String(names.length));
     check('偏振: 新类型都带 UI 元数据（cat/placement/icon/label）',
       ['polarizer', 'waveplate', 'circularPolarizer'].every((t) => T[t].cat && T[t].placement && T[t].icon && T[t].label),
       ['polarizer', 'waveplate', 'circularPolarizer'].map((t) => T[t].cat + '/' + T[t].placement).join(' '));
@@ -3065,6 +3066,72 @@ function panelButton(text) {
   toggle(false);
   settings.polColor = false;
   resetScene([]);
+}
+
+/* LCD、控光膜、开窗膜的放置、参数、读档、探测与三维视图 */
+{
+  const V = sandbox.window.View3D;
+  const set = (label, value) => { const inp = rowInput(label); inp.value = String(value); inp.oninput(); };
+  const types = ['lcdSource', 'controlFilm', 'windowFilm'];
+  app.setView('2d');
+  resetScene([]);
+  for (let i = 0; i < types.length; i++) {
+    const type = types[i], y = 120 - i * 50;
+    const btn = byId.tools.children.find(b => b.dataset.tool === type);
+    check(type + ' | 工具栏和线段编辑器已注册', !!btn && app.SEG_TYPES.includes(type));
+    btn.onclick();
+    fireCanvas('mousedown', at({ x: -50, y }));
+    fireWindow('mousemove', at({ x: 50, y }));
+    fireCanvas('mousedown', at({ x: 50, y }));
+    const o = st.selected;
+    check(type + ' | 两点放置、手柄和命中', o?.type === type && app.getHandles(o).length === 2 && app.hitTest(o, { x: 0, y }));
+  }
+  const [lcd, film, mask] = st.objects;
+  app.select(lcd);
+  set('屏高 U', 90); set('屏宽 V', 160); set('采样行数', 3); set('采样列数', 4);
+  set('每点方向数', 5); set('上下张角(°)', 30); set('左右张角(°)', 40);
+  check('LCD | 尺寸和发光采样可调整', Optics.vec.dist(lcd.p1, lcd.p2) === 90 && lcd.panelWidth === 160 &&
+    Optics.emit3(lcd, st.settings).length === 60 && lcd.spread === 30 && lcd.spreadH === 40);
+  app.select(film);
+  set('全视角(°)', 56); set('偏角(°)', -5); set('控光方向(°)', 86); set('峰值透过率', 0.7);
+  check('微百叶控光膜 | 可设置全视角、偏角、方向和峰值', film.viewAngle === 56 && film.bias === -5 && film.axis === 86 && film.peak === 0.7);
+  app.select(mask);
+  const shape = rowInput('窗口形状');
+  check('开窗膜 | 矩形不显示第二宽度', !rowInput('另端宽 V'));
+  shape.value = 'trapezoid'; shape.onchange();
+  set('窗口宽 V', 86); set('另端宽 V', 117); set('窗口高 U', 52); set('中心偏移 U', -7); set('中心偏移 V', 11);
+  check('开窗膜 | 梯形两端宽度和中心偏移可编辑', mask.windowWidth === 86 && mask.endWidth === 117 && mask.windowHeight === 52 &&
+    mask.offsetU === -7 && mask.offsetV === 11);
+  Object.assign(lcd, { image: { w: 1, h: 1, rgb: [0xff8030] }, pattern: 'image' });
+  Object.assign(film, { z: 6, tiltX: -9, spin: 14 });
+  const copy = JSON.parse(JSON.stringify(st.objects)).map(app.rehydrate);
+  // 数值框校验成功后会写入临时的 error=null，读档时清除。持久参数与追迹输出必须一致。
+  const saved = list => JSON.stringify(list, (k, v) => k === 'error' && v === null ? undefined : v);
+  const signature = list => saved(Optics.trace3({ objects: list, settings: st.settings }).rays.map(r => [r.points, r.S, r.escaped]));
+  check('三个新元件 | 读档保留本地像素、姿态和膜参数', saved(copy) === saved(st.objects) && signature(copy) === signature(st.objects) &&
+    typeof copy[0].emit === 'function' && typeof copy[1].interact === 'function' && typeof copy[2].intersect === 'function');
+  app.setView('3d');
+  check('LCD | 整屏发光与板面轮廓', app.lastResult.lcd.emitted === 60 && V.wireOf(lcd).rim.length === 4 &&
+    V.wireOf(mask).window.length === 4 && V.wireOf(film).stripes.length > 0);
+  const probe = app.lastResult.rays.findIndex(r => r.events.some(e => e.film));
+  app.selectRay(probe);
+  check('薄膜 | 探测器显示膜透过率', probe >= 0 && byId.rayPanel.innerHTML.includes('透过率'));
+  app.clearRaySel(false);
+  const pt = { x: 13, y: -16 }, sp = V.project(pt, 800, 600);
+  check('3D | 鼠标反投影返回放置点', Optics.vec.dist(V.onBasePlane(sp, 800, 600), pt) < 1e-7);
+  byId.lcdView.value = 'image'; byId.lcdView.onchange();
+  check('LCD | 仅看像点时探测器略过隐藏光线', st.settings.lcdView === 'image' && !app.rayHitAt({ x: 400, y: 300 }, 5000));
+  byId.lcdDemoBtn.onclick();
+  const result = app.lastResult;
+  check('LCD 示例 | 切入整屏模式并保留四个独立元件', app.is3dView() && st.objects.map(o => o.type).join(',') === 'lcdSource,controlFilm,louver,windowFilm'
+    && st.settings.polRealistic && st.settings.emit3d && st.settings.lcdView === 'guide');
+  check('LCD 示例 | 全屏命中、不截断、可分离未汇聚光', result.lcd.cells === 144 && result.lcd.lit === 144 &&
+    result.lcd.focused > 0 && result.lcd.stray > 0 && result.truncated === 0 && byId.lcdCoverage.textContent.includes('144 / 144'));
+  check('LCD 示例 | 绘图抽样和实际光路分离', result.rays.filter(r => Optics.lcdRayVisible(r, 'guide')).length <= 36 &&
+    result.rays.filter(r => Optics.lcdRayVisible(r, 'focus')).length === result.lcd.focused &&
+    result.rays.filter(r => Optics.lcdRayVisible(r, 'stray')).length === result.lcd.stray);
+  app.setView('2d');
+  check('LCD 示例 | 返回二维仅取中剖面并收起统计', !app.lastResult.lcd && byId.lcdDock.style.display === 'none');
 }
 
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);

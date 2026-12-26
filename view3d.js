@@ -83,7 +83,7 @@
 
   /* 视角预设。side 是「与 2D 完全重合」的那个角度：
      yaw=0、pitch=0 时屏幕横轴 = 元件 x、竖轴 = -y，2D 画布可直接叠上去对。 */
-  const PRESETS = { side: [0, 0], iso: [0.55, 0.42], top: [0, 1.42] };
+  const PRESETS = { side: [0, 0], iso: [0.55, 0.42], top: [0, 1.42], lcd: [1.15, 0.24] };
   function setPreset(name) {
     if (name === 'reset') { resetCam(); return true; }
     const p = PRESETS[name];
@@ -99,6 +99,13 @@
       const w = wireOf(o);
       if (!w) continue;
       const all = w.lines || w.meridians;
+      // LCD 自动取景也要给可能出现的空中像留出空间。实际显示依赖追迹结果。
+      if (o.type === 'lcdSource') {
+        for (const board of objects.filter(b => b.type === 'louver')) {
+          const f = O.panelFrame(board, true);
+          all.push(w.rim.map(p => O.vec.sub(p, O.vec.mul(f.n, 2 * O.vec.dot(O.vec.sub(p, f.c), f.n)))));
+        }
+      }
       for (const line of all) for (const p of line) {
         const z = p.z || 0;
         if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x;
@@ -139,6 +146,18 @@
      以前「端点不可投影就整段跳过」，结果出射段凭空消失、只在透镜处断掉。
      现在把不可见的一端裁到近平面：线段方向不变，画面读起来仍是「射向无穷远」。 */
   const NEAR = 30;
+  // 鼠标拾取 z=0 的侧视母版，允许在 3D 中用两次点击放置 LCD 与膜片。
+  function onBasePlane(sp, W, H) {
+    const { add, mul } = O.vec, b = camBasis();
+    const dir = toInnerDir(add(b.fwd, add(mul(b.right, (sp.x - W / 2) / cam.fov),
+      mul(b.up, (H / 2 - sp.y) / cam.fov))));
+    const eye = add({ x: cam.tx, y: cam.ty, z: cam.tz }, mul(toInnerDir(b.dir), cam.dist));
+    if (Math.abs(dir.z || 0) < 1e-5) return null;
+    const t = -eye.z / dir.z;
+    if (t < 30 || t > cam.maxDist * 5) return null;
+    return { x: eye.x + t * dir.x, y: eye.y + t * dir.y };
+  }
+
   function lerp3(a, b, t) {
     return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: (a.z || 0) + ((b.z || 0) - (a.z || 0)) * t };
   }
@@ -189,6 +208,7 @@
   }
 
   function wireOf(o) {
+    if (['lcdSource', 'controlFilm', 'windowFilm'].includes(o.type)) return wirePanel(o);
     // 光源没有轮廓：画一个立在空间里的标记点（否则 3D 里看不到光是从哪儿出来的）
     if (o.isSource) {
       const A3 = O.P3(o, { x: o.x || 0, y: o.y || 0 });
@@ -232,6 +252,110 @@
 
     const lines = [front, back].concat(edges);
     return { kind: 'sweep', A3, e3, half: H, front, back, edges, closed, lines, depth: H };
+  }
+
+  function wirePanel(o) {
+    const w = wireSweep(o), f = O.panelFrame(o, true), { add, mul, norm } = O.vec;
+    const pos = (u, v) => O.panelPoint(f, u, v);
+    w.kind = 'panel'; w.panel = f;
+    w.rim = w.front.concat(w.back.slice().reverse());
+    if (o.type === 'windowFilm') {
+      w.window = O.windowOutline(o).map(([u, v]) => pos(u, v));
+      if (w.window.length) w.lines.push(w.window.concat(w.window[0]));
+      return w;
+    }
+    let d = o.flip ? mul(f.n, -1) : f.n;
+    if (o.type === 'controlFilm') {
+      // 每根黑栅都垂直于限角方向。裁剪平行线到矩形，转动方向时可见。
+      const a = o.axis * Math.PI / 180, b = o.bias * Math.PI / 180;
+      const x = Math.cos(a), y = Math.sin(a);
+      const axis = add(mul(f.u, x), mul(f.v, y));
+      d = norm(add(mul(f.n, Math.cos(b)), mul(axis, Math.sin(b))));
+      const h = f.height / 2, v = f.width / 2, radius = h * Math.abs(x) + v * Math.abs(y);
+      w.stripes = [];
+      for (let i = -8; i <= 8; i++) {
+        const r = i * radius / 9;
+        const ends = [];
+        for (const sign of [-1, 1]) {
+          if (Math.abs(y) > 1e-8 && Math.abs((r - sign * h * x) / y) <= v + 1e-8)
+            ends.push(pos(sign * h, (r - sign * h * x) / y));
+          if (Math.abs(x) > 1e-8 && Math.abs((r - sign * v * y) / x) <= h + 1e-8)
+            ends.push(pos((r - sign * v * y) / x, sign * v));
+        }
+        if (ends.length >= 2) w.stripes.push([ends[0], ends[1]]);
+      }
+    }
+    w.arrow = [f.c, add(f.c, mul(d, Math.max(10, Math.min(f.width, f.height) * 0.32)))];
+    return w;
+  }
+
+  function drawPanel(ctx, W, H, o, w, base, selected, settings) {
+    const f = w.panel;
+    ctx.save();
+    const k = o.enabled === false ? 0.3 : 1;
+    ctx.globalAlpha = (selected ? 0.34 : o.type === 'windowFilm' ? 0.23 : 0.14) * k;
+    ctx.beginPath(); poly(ctx, w.rim, W, H, true);
+    if (w.window) poly(ctx, w.window, W, H, true);
+    ctx.fillStyle = o.type === 'windowFilm' ? '#34264f' : base;
+    ctx.fill('evenodd');
+    ctx.globalAlpha = 0.9 * k;
+    ctx.strokeStyle = base; ctx.lineWidth = selected ? 2.5 : 1.3;
+    if (o.enabled === false) ctx.setLineDash([6, 5]);
+    ctx.stroke();
+    if (w.window && w.window.length) {
+      ctx.lineWidth = selected ? 3 : 2;
+      ctx.beginPath(); poly(ctx, w.window, W, H, true); ctx.stroke();
+    }
+    if (w.stripes) {
+      ctx.lineWidth = 1; ctx.globalAlpha = 0.42 * k;
+      ctx.beginPath();
+      for (const s of w.stripes) strokeSeg(ctx, s[0], s[1], W, H);
+      ctx.stroke();
+    }
+    if (o.type === 'lcdSource') {
+      const grid = O.lcdGrid(o, settings, true);
+      const size = Math.min(f.width / grid.cols, f.height / grid.rows);
+      for (const cell of grid.points) {
+        const q = project(O.panelPoint(f, cell.u * f.height, cell.v * f.width), W, H);
+        if (!q) continue;
+        const r = Math.max(1, Math.min(6, size * q.s * 0.24));
+        ctx.fillStyle = 'rgb(' + cell.color.join(',') + ')';
+        ctx.fillRect(q.x - r, q.y - r, 2 * r, 2 * r);
+      }
+    }
+    if (w.arrow && (selected || o.type === 'lcdSource')) {
+      const a = project(w.arrow[0], W, H), b = project(w.arrow[1], W, H);
+      if (a && b) {
+        ctx.globalAlpha = k; ctx.lineWidth = 2;
+        const t = Math.atan2(b.y - a.y, b.x - a.x);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+        for (const side of [-1, 1]) {
+          ctx.moveTo(b.x, b.y);
+          ctx.lineTo(b.x - 7 * Math.cos(t + side * 0.5), b.y - 7 * Math.sin(t + side * 0.5));
+        }
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // 直接投影追迹确认的像点，不插入会改变光路的接收屏。
+  function drawAerial(ctx, W, H, stats) {
+    let max = 0;
+    for (const p of stats.points) max = Math.max(max, p.power);
+    if (!max) return;
+    ctx.save();
+    for (const cell of stats.points) {
+      const q = project(cell.p, W, H);
+      if (!q) continue;
+      const r = Math.max(1.25, Math.min(7, q.s * cell.size * 0.3));
+      const color = cell.color;
+      const lum = Math.max(1, ...color);
+      ctx.fillStyle = 'rgb(' + color.map(c => Math.round(c * 255 / lum)).join(',') + ')';
+      ctx.globalAlpha = 0.25 + 0.75 * Math.sqrt(cell.power / max);
+      ctx.beginPath(); ctx.arc(q.x, q.y, r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
   }
 
   /* 正交百叶板。扫掠体本身是一张零厚度的板面（张在 u=板长 与 e=纵深 上），
@@ -459,6 +583,8 @@
   }
 
   function objColor(o, theme) {
+    if (o.type === 'controlFilm') return '#18bca4';
+    if (o.type === 'windowFilm') return '#bb88f3';
     if (o.isSource) return theme.source;
     if (o.cat === 'mirror') return theme.mirror;
     if (o.cat === 'glass') return theme.glass;
@@ -512,9 +638,9 @@
 
   /* 右下角的轴向指示器：位置固定在屏幕上，只反映方向。
      竖直那根永远竖直 —— 这是「拖动不会让世界翻倒」的直观证据。 */
-  function drawGizmo(ctx, W, H) {
+  function drawGizmo(ctx, W, H, dock) {
     const b = camBasis();
-    const ox = W - 64, oy = H - 62, R = 24;
+    const ox = dock ? 62 : W - 64, oy = H - 72, R = 24;
     const axes = [
       { v: { x: 1, y: 0, z: 0 }, c: 'rgba(255,107,107,0.95)', t: 'x' },
       { v: { x: 0, y: 1, z: 0 }, c: 'rgba(74,222,128,0.90)', t: '纵深' },
@@ -581,6 +707,11 @@
           ctx.stroke();
           ctx.globalAlpha = 1;
         }
+        continue;
+      }
+
+      if (w.kind === 'panel') {
+        drawPanel(ctx, W, H, o, w, base, isSel, opts.settings || {});
         continue;
       }
 
@@ -685,6 +816,11 @@
       ctx.globalAlpha = 1;
     }
 
+    if (opts.preview) {
+      const w = wirePanel(opts.preview);
+      drawPanel(ctx, W, H, opts.preview, w, theme.select, true, opts.settings || {});
+    }
+
     // 光线：在元件之上叠加，远处淡
     if (result && result.rays) {
       const rc = theme.ray || [1, 0.82, 0.31];
@@ -705,12 +841,15 @@
       })();
       lastRayLim = lim;
       ctx.lineWidth = 1.1;
+      const mode = opts.settings?.lcdView;
       let maxB = 0;
       for (const ray of result.rays) {
+        if (!O.lcdRayVisible(ray, mode)) continue;
         const b = ray.brightness || 0;
         if (b > maxB) maxB = b;
       }
       for (const ray of result.rays) {
+        if (!O.lcdRayVisible(ray, mode)) continue;
         const pts = ray.points || [];
         if (pts.length < 2) continue;
         const br = Math.max(0, ray.brightness || 0);
@@ -719,7 +858,8 @@
            亮度先按「本次追踪里最亮的那条」归一化，再取 1.6 次幂压缩：
            主光路满亮，4% 的部分反射降到 1% 量级，几乎看不见。 */
         const rel = maxB > 0 ? br / maxB : 0;
-        const a = Math.min(1, Math.max(0.035, Math.pow(rel, 1.6)));
+        const a = ray.lcdPath && mode === 'guide' ? 0.14 + 0.42 * Math.sqrt(rel)
+          : Math.min(1, Math.max(0.035, Math.pow(rel, 1.6)));
         /* 逐段上色：偏振色要能看出"哪一段被元件改成了什么"，
            所以开着偏振着色时按段描边（ctx.beginPath/stroke 放进循环），
            关着时整条折线一次描完（快得多）。 */
@@ -749,6 +889,8 @@
       }
     }
 
+    if (result?.lcd && !['stray', 'blocked'].includes(opts.settings?.lcdView)) drawAerial(ctx, W, H, result.lcd);
+
     // 相机提示
     ctx.globalAlpha = 0.5;
     ctx.fillStyle = theme.textSoft || '#a9b6c7';
@@ -756,7 +898,7 @@
     ctx.textAlign = 'left';
     ctx.fillText(`3D · 方位 ${(cam.yaw * 180 / Math.PI).toFixed(0)}° · 俯仰 ${(cam.pitch * 180 / Math.PI).toFixed(0)}° · 竖直轴固定在 Z`, 14, H - 14);
     ctx.globalAlpha = 1;
-    drawGizmo(ctx, W, H);
+    drawGizmo(ctx, W, H, !!result?.lcd);
 
     // 旋转中心：选中元件后它就是轨道中心，画个小十字明示"绕这里转"
     if (pivot) {
@@ -914,6 +1056,7 @@
      用户点的是"这块玻璃""这面镜子"，不是它线框上的某一根线。 */
   function silhouetteOf(w) {
     if (!w) return null;
+    if (w.kind === 'panel') return w.rim;
     if (w.kind === 'sweep' && w.front && w.back && w.front.length === w.back.length) {
       return w.front.concat(w.back.slice().reverse());
     }
@@ -1010,7 +1153,7 @@
     get enabled() { return enabled; },
     set enabled(v) { enabled = !!v; },
     cam, resetCam, fit, project, toCam, camBasis, toDisp, toInnerDir, setPreset, PRESETS,
-    render, wireOf, profileOf, segEnds, strokeSeg,
+    render, wireOf, profileOf, segEnds, strokeSeg, onBasePlane,
     onDown, onMove, onUp, onWheel, dragging, dragMode,
     orbitStep, panStep, setPivot, getPivot, pickAt, boxPick,
     get items() { return lastItems; },

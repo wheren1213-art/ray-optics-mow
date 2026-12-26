@@ -170,6 +170,27 @@
     .help { font-size: 11.5px; color: var(--muted); line-height: 1.75; border-top: 1px dashed var(--line); margin-top: 10px; padding-top: 8px; }
     .help code { background: var(--codebg); color: var(--codeink); padding: 1px 5px; border-radius: 4px; }
     .help b { color: var(--cat); }
+    #lcdDock { position: absolute; right: 12px; bottom: 12px; max-width: calc(100% - 24px);
+      max-height: calc(100% - 90px); overflow-y: auto;
+      background: var(--overlay); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
+      color: var(--label); font-size: 12px; line-height: 1.65; font-variant-numeric: tabular-nums; }
+    #lcdDock label { display: flex; align-items: center; justify-content: space-between; gap: 18px; font-weight: 600; }
+    #lcdDock select, .prow select { max-width: 152px; color: var(--ink); background: var(--input);
+      padding: 4px; border-radius: 6px; border: 1px solid var(--line); font-size: 12px; }
+    #lcdCoverage { color: var(--cat); margin-top: 5px; }
+    #lcdCounts { white-space: pre-line; font-size: 11px; color: var(--muted); }
+    #lcdElements { display: flex; flex-wrap: wrap; max-width: 290px; gap: 5px; margin-top: 6px; }
+    #lcdElements span { display: inline-flex; align-items: center; background: var(--chip);
+      border: 1px solid var(--line); border-radius: 6px; }
+    #lcdElements input { margin-left: 6px; accent-color: var(--accent); cursor: pointer; }
+    #lcdElements button { padding: 4px 7px; font-size: 12px; background: transparent; color: var(--ink); border: 0; cursor: pointer; }
+    #lcdElements button:hover, #lcdDemoBtn { color: var(--accent); }
+    #lcdCompare { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 4px; }
+    #lcdCompare summary { color: var(--accent); cursor: pointer; user-select: none; }
+    #lcdCompare canvas { display: block; margin: 2px auto 0; background: #000; width: 100%; height: auto; image-rendering: pixelated; }
+    #lcdCompare .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 4px 0; }
+    #lcdDock:has(details[open]) { width: min(440px, 54%); }
+    #lcdCompare small { color: var(--muted); font-size: 11px; }
   </style>
 </head>
 
@@ -187,6 +208,29 @@
       <div id="hint"></div>
       <div id="budgetNote"></div>
       <div id="stat"></div>
+      <div id="lcdDock" style="display:none">
+        <label>LCD 空中像
+          <select id="lcdView" title="切换显示不会改变计算结果。像点来自穿过正交百叶并到达对称位置的实际光路。">
+            <option value="guide">汇聚光抽样 + 像点</option>
+            <option value="image">仅看像点</option>
+            <option value="focus">全部汇聚光</option>
+            <option value="stray">未汇聚出射光</option>
+            <option value="blocked">被挡及终止光</option>
+            <option value="all">全部 LCD 光线</option>
+          </select>
+        </label>
+        <div id="lcdCoverage" title="命中对称像点的发光点数 / 实际发光点数。黑色像素不计入分母。"></div>
+        <div id="lcdCounts" title="统计追迹到的全空间路径数。绕板指未穿过正交百叶，终止含吸收、低亮度截断和深度上限。与特定观察位置看到的亮度不同。"></div>
+        <div id="lcdElements"></div>
+        <details id="lcdCompare">
+          <summary>整屏采样对照</summary>
+          <div class="pair">
+            <div>LCD 发光点<canvas id="lcdInput" width="160" height="90"></canvas></div>
+            <div>对应像点<canvas id="lcdOutput" width="160" height="90"></canvas></div>
+          </div>
+          <small>按同一行列对照。右图按相对能量显示，未采到的点为黑色。</small>
+        </details>
+      </div>
       <div id="viewTabs">
         <button type="button" data-view="2d" class="on">2D</button>
         <button type="button" data-view="3d">3D</button>
@@ -224,6 +268,7 @@
       <div class="row" id="view3dRow" style="display:none"><label>3D 视角</label><select id="camPreset">
         <option value="side">侧视（对齐 2D）</option>
         <option value="iso">立体</option>
+        <option value="lcd">LCD 整屏</option>
         <option value="top">俯视</option>
         <option value="free">自由（拖拽旋转）</option>
       </select></div>
@@ -270,6 +315,7 @@
       </div>
       <button class="btn" id="copyBtn">复制选中 (Ctrl+D)</button>
       <button class="btn" id="demoBtn">载入演示场景</button>
+      <button class="btn" id="lcdDemoBtn">LCD 整屏悬浮成像示例</button>
       <button class="btn" id="circDemoBtn">圆偏振示例（λ/4 + 圆检偏）</button>
       <button class="btn" id="clcDemoBtn">CLC 反射示例</button>
       <a class="btn" id="manualBtn" href="使用说明.html" target="_blank" rel="noopener"
@@ -284,6 +330,8 @@
       <div class="help">
         <b>完整图文说明：</b>见下方「使用说明（完整手册）」按钮 —— 逐个元件讲清「代表什么光学元件 / 每个参数影响什么 /
         2D 与 3D 各能看到什么」，可直接打印。<br>
+        <b>LCD 整屏悬浮成像</b>　载入示例后，从画布右下角选择元件，勾选或取消两张膜。切换到“仅看像点”可隐藏 LCD 光线。选中 LCD 可导入图片或选择测试图。<br>
+        <b>微百叶控光膜 / 开窗遮光膜</b>　在“阻挡”中添加。U 沿 p1→p2，V 沿局部纵深。角度、窗口宽高和中心偏移在右侧修改。<br>
         <b>操作：</b><br>
         • 左侧按分类选工具（光源 / 反射镜 / 玻璃·透镜 / <b>偏振</b> / 阻挡 / 其他），<code>更多 ▾</code> 展开低频元件。<br>
         • 画线/轴类点两点放置；点/圆类点中心再拖半径；方块类点一处生成。<b>放置时按住 <code>Shift</code>，第二点横平竖直吸附</b>（角度光源锁定 0°/90°/180°/270°）。<br>

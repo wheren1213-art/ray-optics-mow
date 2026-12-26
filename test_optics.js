@@ -2539,5 +2539,158 @@ const dist = O.vec.dist;
   }
 }
 
+// ---- 整屏发光与薄膜 ----
+{
+  const { add, mul, dot, sub, norm, dist } = O.vec;
+  const make = (type, data) => O.TYPES[type].create(data);
+  const dir = (a, axis = 0) => {
+    const ang = a * Math.PI / 180, az = axis * Math.PI / 180;
+    return { x: Math.sin(ang) * Math.cos(az), y: -Math.cos(ang), z: Math.sin(ang) * Math.sin(az) };
+  };
+  const film = make('controlFilm', { axis: 0 });
+  const t = (a, axis) => O.controlResponse(film, dir(a, axis)).transmission;
+  check('吸收式控光膜 | 正入射、48° 全角、边沿截止', t(0) === 1 && t(-24) === 0 && t(24) === 0 && t(26) === 0);
+  const q = a => Math.sin(a * Math.PI / 180) / Math.sqrt(2.25 - Math.sin(a * Math.PI / 180) ** 2);
+  check('吸收式控光膜 | 折射率 1.5 下的走离衰减', approx(t(12), 1 - q(12) / q(24), 1e-12) && t(20) < t(12));
+  check('吸收式控光膜 | 栅线方向不受单轴限角', t(55, 90) === 1);
+  film.axis = 90;
+  check('吸收式控光膜 | 旋转 90° 后改限纵深', t(55, 90) === 0 && t(55) === 1);
+  Object.assign(film, { axis: 37, bias: 15, peak: 0.81 });
+  check('吸收式控光膜 | 正偏角移峰，边界 -9° 和 39°', t(-9, 37) === 0 && t(39, 37) === 0 &&
+    approx(t(15, 37), 0.81, 1e-12) && t(0, 37) < 0.81);
+  const d = dir(20, 37);
+  check('吸收式控光膜 | 反向沿原光路透过率一致', approx(O.controlResponse(film, mul(d, -1)).transmission, t(20, 37), 1e-12));
+  film.bias = -15;
+  check('吸收式控光膜 | 负偏角', approx(t(-15, 37), 0.81) && !t(15, 37));
+  Object.assign(film, { axis: 0, bias: 0, peak: 0.5 });
+  const src = make('singleRay', { p1: { x: 0, y: 160 }, p2: { x: 0, y: 0 }, polarization: 'circular' });
+  const trace = (objects, dim3 = true, settings = {}) => O.trace({
+    objects, dim3, settings: { defaultWavelength: 550, ...settings },
+  });
+  for (const mode of [false, true]) {
+    const r = trace([src, film], mode).rays[0];
+    check('控光膜 | 只衰减，不转向或改变归一化 Stokes，' + (mode ? '3D' : '2D'),
+      r.escaped && approx(r.brightness, 0.5, 1e-10) && r.S.every((x, i) => approx(x, r.segS[0][i] * 0.5, 1e-10))
+      && approx(r.points[2].x, 0) && approx(r.events[0].film.transmission, 0.5));
+  }
+  film.peak = 0;
+  check('控光膜 | 完全吸收时记录零透过率', !trace([src, film]).rays[0].escaped && trace([src, film]).rays[0].events[0].film.transmission === 0);
+  film.enabled = false;
+  check('控光膜 | 原地停用立即透过', trace([src, film]).rays[0].events.length === 0);
+
+  const mask = make('windowFilm', { panelWidth: 200, offsetU: 12, offsetV: -18, windowHeight: 40, windowWidth: 60 });
+  function shot(x, z) {
+    const source = make('singleRay', { p1: { x, y: 30 }, p2: { x, y: -10 }, polarization: 's' });
+    source.z = z;
+    return trace([source, mask]).rays[0];
+  }
+  check('开窗膜 | 窗口中心与边界无损透明', shot(12, -18).escaped && shot(-8, 12).brightness === 1 && shot(-8, 12).escaped);
+  check('开窗膜 | U 和 V 两轴的黑框都能吸收', !shot(32.1, -18).escaped && !shot(12, -48.1).escaped);
+  check('开窗膜 | 有限膜面允许绕边', shot(12, 101).events.length === 0 && shot(151, 0).events.length === 0);
+  mask.panelWidth = 250;
+  check('开窗膜 | 不移动中心即改变纵深', !shot(12, 101).escaped);
+  Object.assign(mask, { shape: 'trapezoid', endWidth: 20 });
+  check('开窗膜 | 梯形近端、中部、远端', shot(-8, 10).escaped && shot(12, 2).escaped && !shot(32, -7).escaped
+    && approx(O.windowWidthAt(mask, 12), 40));
+  mask.offsetV = 140;
+  check('开窗膜 | 边缘裁切及越界', O.windowOutline(mask).every(([u, v]) => Math.abs(v) <= 125 + 1e-8) && !shot(0, 0).escaped);
+  mask.offsetV = 200;
+  check('开窗膜 | 完全移出时无窗口', O.windowOutline(mask).length === 0 && !shot(0, 0).escaped);
+  mask.enabled = false;
+  check('开窗膜 | 停用后无命中', shot(0, 0).events.length === 0);
+  Object.assign(mask, { enabled: true, p1: { x: 0, y: -20 }, p2: { x: 0, y: 20 } });
+  check('开窗膜 | 等中心旋转使光线改为与膜平行', shot(0, 0).events.length === 0);
+  Object.assign(mask, { p1: { x: -55, y: 1 }, p2: { x: 55, y: 1 }, tiltX: 26, tiltY: -22,
+    spin: 58, z: 19, offsetU: 12, offsetV: 16, windowHeight: 10, windowWidth: 20, shape: 'rect' });
+  const f = O.panelFrame(mask, true);
+  const shoot = (u, v) => {
+    const p = O.panelPoint(f, u, v), a = sub(p, mul(f.n, 60));
+    const h = O.intersect3(mask, a, f.n);
+    if (!h) return null;
+    O.proxy3(mask).interact({ dir: f.n, S: [1, 0, 1, 0], brightness: 1, depth: 0 }, h);
+    return h.film;
+  };
+  const center = shoot(12, 16);
+  check('开窗膜 | 三轴姿态下按真实局部坐标判定窗口', center?.transmission === 1 && approx(center.u, 12)
+    && approx(center.v, 16) && !shoot(12, 27).transmission && !shoot(18, 16).transmission && !shoot(12, 130));
+
+  const screen = make('lcdSource', { cols: 8, rows: 5, samples: 16, brightness: 1.3, panelWidth: 120,
+    wavelength: 460, polAngle: 12, spread: 80, spreadH: 50 });
+  Object.assign(screen, { tiltX: 17, tiltY: 36, spin: -31, z: 26 });
+  const sf = O.panelFrame(screen, true);
+  const cfg = { polRealistic: true, sourceWavelengths: true };
+  const seeds = O.emit3(screen, cfg);
+  const sum = arr => arr.reduce((s, p) => s + p.brightness, 0);
+  const dirs = seeds.map(s => s.dir);
+  check('LCD | 8×5 个位置，每点 16 个方向', seeds.length === 640 && new Set(seeds.map(s => s.origin)).size === 40);
+  check('LCD | 所有发光点位于经过姿态变换的屏内', seeds.every(s => {
+    const v = sub(s.origin, sf.c);
+    return Math.abs(dot(v, sf.n)) < 1e-8 && Math.abs(dot(v, sf.u)) < 45 && Math.abs(dot(v, sf.v)) < 60;
+  }));
+  check('LCD | 单面发光，张角沿两局部轴独立受限', dirs.every(d => dot(d, sf.n) > 0
+    && Math.abs(dot(d, sf.u) / dot(d, sf.n)) <= Math.tan(40 * Math.PI / 180) + 1e-8
+    && Math.abs(dot(d, sf.v) / dot(d, sf.n)) <= Math.tan(25 * Math.PI / 180) + 1e-8));
+  check('LCD | 默认 S 叠加角度后与同轴检偏片相容', seeds.every(s => {
+    const a = O.axisOnWave(O.proxy3(screen), 102, s.dir);
+    const S = O.polRot(s.S, O.polAngleOf(s.dir, a));
+    return approx(S[1], s.brightness, 1e-10) && Math.abs(S[2]) < 1e-10 && s.wavelength === 460;
+  }));
+  const plane = O.emit3(screen, { emit3d: false });
+  check('LCD | 2D 与关闭立体发光的 3D 均取中剖面', plane.length === 80 && screen.emit(cfg).length === 80
+    && plane.every(s => Math.abs(dot(s.dir, sf.v)) < 1e-10 && Math.abs(dot(sub(s.origin, sf.c), sf.v)) < 1e-9));
+  screen.flip = true;
+  check('LCD | 反向发光', O.emit3(screen, cfg).every(s => dot(s.dir, sf.n) < 0));
+  Object.assign(screen, { rows: 12, cols: 17, samples: 100 });
+  const capped = O.emit3(screen, { maxRays: 4000 });
+  check('LCD | 限采保持整屏覆盖、白场总功率守恒', new Set(capped.map(s => s.origin)).size === 204 && capped.length <= 800 &&
+    [seeds, plane, capped].every(arr => approx(sum(arr), 1.3, 1e-9)));
+  Object.assign(screen, { rows: 2, cols: 2, samples: 5, pattern: 'image', spread: 0, spreadH: 0,
+    image: { w: 2, h: 2, rgb: [0, 0xff0000, 0x00ff00, 0x0000ff] } });
+  const pixels = O.emit3(screen, cfg);
+  check('LCD | 黑像素不发光，彩色像素按亮度加权，平行光每点只发一条', pixels.length === 3 &&
+    pixels[1].brightness > pixels[0].brightness && pixels[0].brightness > pixels[2].brightness && approx(sum(pixels), 1.3 / 4, 1e-10));
+  screen.pattern = 'checker';
+  check('LCD | 棋盘图案只由白格发光', O.emit3(screen, cfg).length === 2);
+
+  const pixel = make('lcdSource', { p1: { x: -0.77, y: 9 }, p2: { x: 1.23, y: 11 },
+    cols: 1, rows: 1, spread: 0, spreadH: 0 });
+  const board = make('louver', { p1: { x: -50.135, y: 0 }, p2: { x: 50.135, y: 0 }, thickness: 1 });
+  for (const [azimuth, spacing, hits, focus] of [[45, Math.SQRT1_2, '1,1', true],
+    [0, 0.5, '2,0', false], [0, 1, '1,0', false], [45, Math.SQRT1_2 / 3, '3,3', true]]) {
+    Object.assign(board, { azimuth, spacing });
+    const r = trace([pixel, board], true, cfg);
+    check('空中像 | 两层各反射 ' + hits + ' 次', r.rays[0].events[0].louver.layers.map(l => l.count).join(',') === hits &&
+      (focus ? r.lcd.focused === 1 && dist(r.lcd.points[0].p, { x: 0.23, y: -10 }) < 1e-8 :
+        r.lcd.stray === 1 && r.lcd.points.length === 0));
+  }
+  const black = make('windowFilm', { p1: { x: -40, y: -1 }, p2: { x: 40, y: -1 }, windowWidth: 0 });
+  const covered = trace([pixel, board, black], true, cfg);
+  check('空中像 | 黑框挡住后不得显示对称像点', !covered.lcd.lit && covered.lcd.blocked === 1 && !covered.rays[0].escaped);
+  const bypass = trace([pixel], true, cfg);
+  check('空中像 | 绕板光单独计数', bypass.lcd.missed === 1 && !bypass.lcd.lit && bypass.lcd.stray === 1);
+  const maxDepth = trace([pixel, board], true, { maxDepth: 1 });
+  check('空中像 | 达到最大深度时不计为汇聚光', !maxDepth.lcd.lit && maxDepth.lcd.blocked === 1);
+  const coat = make('controlFilm', { p1: pixel.p1, p2: pixel.p2, peak: 0.5 });
+  const coat2 = make('controlFilm', { ...coat });
+  const outer = make('windowFilm', { p1: board.p1, p2: board.p2 });
+  for (const is3 of [true, false]) {
+    const layers = trace([pixel, outer, coat, board, coat2], is3, cfg).rays[0];
+    check('贴合 | LCD 多层膜与百叶共面开窗按光路处理，' + (is3 ? '3D' : '2D'),
+      layers.events.map(e => e.obj.type).join(',') === 'controlFilm,controlFilm,louver,windowFilm' &&
+      approx(layers.segS[2][0], 0.25, 1e-12) && layers.escaped);
+  }
+  outer.windowWidth = 0;
+  check('贴合 | 共面的黑框不能被跳过', trace([pixel, outer, board], true, cfg).lcd.blocked === 1);
+  const pattern = make('lcdSource', { rows: 4, cols: 4, samples: 8 });
+  const white = O.emit3(pattern, cfg);
+  pattern.pattern = 'checker';
+  const checkers = O.emit3(pattern, cfg);
+  check('LCD | 修改邻格不改变其他格的出光方向', checkers.every((s, i) =>
+    dist(s.dir, white[s.lcd.index * 8 + i % 8].dir) < 1e-10));
+  const mini = make('lcdSource', { rows: 1, cols: 1, pattern: 'image',
+    image: { w: 2, h: 2, rgb: [0xffffff, 0, 0, 0] } });
+  check('LCD | 按像素覆盖面积缩小图片', O.lcdGrid(mini, {}, true).points[0].color.join(',') === '64,64,64');
+}
+
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
 process.exit(fail ? 1 : 0);
