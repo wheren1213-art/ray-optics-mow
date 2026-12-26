@@ -6,6 +6,7 @@
   'use strict';
   const O = window.Optics;
   const TYPES = O.TYPES;
+  let eyeUI = null;
 
   /* ============================ 全局状态 ============================ */
   const state = {
@@ -47,6 +48,7 @@
          注意 3D 视图里把网格画成水平参考面，与这里的开关无关。 */
       emit3d: true,
       lcdView: 'all',
+      eyeActive: false, eye: null,
       // 视图层级：2d 是 z=0 平面上的正交视图，3d 是同一场景的透视观察。
       // 两者读同一份 objects / 同一个引擎，3D 只换渲染与相机。
       view: '2d',
@@ -3525,6 +3527,7 @@
   }
 
   function is3dView() { return (state.settings.view || '2d') === '3d'; }
+  function isEyeView() { return is3dView() && !!state.settings.eyeActive && !!eyeUI; }
 
   /* 3D 的旋转中心 = 当前选区的中心（多个元件取各自锚点的平均）。
      没有选区时交回 null，退回"绕目标点转"的默认转盘行为。
@@ -3632,6 +3635,7 @@
     if (!V) return;
     O.resolveExpressions(state.objects, state.scope);
     state.settings.rayDensity = activeDensity();
+    if (isEyeView() && eyeUI.sync()) return;
     // 相机环绕不需要重算光线：场景与参数没变就复用上一次的 3D 追踪结果
     const key = JSON.stringify([
       state.objects, state.settings.rayDensity, state.settings.mode,
@@ -3656,6 +3660,8 @@
     syncPivot3();
     V.render({
       ctx, W, H, objects: state.objects, theme: T(), result: res, settings: state.settings,
+      eye: isEyeView() ? state.settings.eye : null,
+      eyeGuides: isEyeView() ? eyeUI.result?.guides[eyeUI.result.current] : null,
       preview: PANEL_TYPES.includes(state.pending?.type) ? state.pending.obj : null,
       selected: state.selection, hover: state.hover, box: state.box3,
       colorOf: rayTint3,     // 偏振着色：逐条光线按 Stokes 上色
@@ -3679,7 +3685,7 @@
   function syncViewTabs() {
     const box = document.getElementById('viewTabs');
     if (!box || !box.querySelectorAll) return;
-    const cur = is3dView() ? '3d' : '2d';
+    const cur = isEyeView() ? 'eye' : is3dView() ? '3d' : '2d';
     const btns = box.querySelectorAll('button');
     for (let i = 0; i < btns.length; i++) {
       const b = btns[i];
@@ -3699,7 +3705,12 @@
   }
 
   function setView(v) {
-    state.settings.view = (v === '3d') ? '3d' : '2d';
+    state.settings.eyeActive = v === 'eye' && !!eyeUI;
+    state.settings.view = v === '3d' || v === 'eye' ? '3d' : '2d';
+    if (isEyeView()) {
+      state.pending = null; state.drag = null; state.box = null;
+      setTool('select');
+    }
     if (typeof window !== 'undefined' && window.View3D) {
       window.View3D.enabled = is3dView();
       // 进入 3D 时自动取景，场景在纵深上分布开也不会跑出画框
@@ -3776,6 +3787,7 @@
   }
 
   function render() {
+    if (!isEyeView()) eyeUI?.hide();
     if (is3dView()) { render3d(); return; }
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.clearRect(0, 0, W, H);
@@ -4069,6 +4081,10 @@
     panel.innerHTML = '';
     detReadoutEl = null;
     if (state.selection.length > 1) { renderMultiProps(panel); return; }
+    if (!state.selected && isEyeView()) {
+      panel.innerHTML = '<p class="hint">点上方元件名可编辑参数。用「查看眼位布局」检查视场和入瞳光路，转动布局不改变人眼朝向。</p>';
+      return;
+    }
     const o = state.selected;
     if (!o) {
       panel.innerHTML = '<p class="hint">未选中元件。<br>· 鼠标移到画布元件上会高亮，点击即可选中；<br>· 在空白处按住左键拖动可<b>框选</b>多个元件；<br>· <code>Ctrl+D</code> 复制，<code>Ctrl+Z</code> 撤销。</p>';
@@ -4728,6 +4744,8 @@
     document.getElementById('demoBtn').onclick = loadDemo;
     const lcdDemo = document.getElementById('lcdDemoBtn');
     if (lcdDemo) lcdDemo.onclick = loadLCDDemo;
+    const eyeDemo = document.getElementById('openEyeDemoBtn');
+    if (eyeDemo && eyeUI) eyeDemo.onclick = () => loadLCDDemo(true);
     const cdBtn = document.getElementById('circDemoBtn');
     if (cdBtn) cdBtn.onclick = loadCircularDemo;
     const clcBtn = document.getElementById('clcDemoBtn');
@@ -4838,7 +4856,7 @@
     const data = pendingRestore.data;
     try {
       state.objects = (data.objects || []).map(o => rehydrate(o)).filter(Boolean);
-      if (data.settings) Object.assign(state.settings, { sourceWavelengths: false, lcdView: 'all' }, data.settings);
+      Object.assign(state.settings, { sourceWavelengths: false, lcdView: 'all', eyeActive: false, eye: null }, data.settings);
       restoreView();
       if (data.cam) state.cam = data.cam;
       state.hover = null; state.selection = []; state.selected = null;
@@ -4885,7 +4903,7 @@
         const data = JSON.parse(r.result);
         // JSON 不保存函数：按 type 用 create() 重建，恢复 emit/intersect/interact 方法
         state.objects = (data.objects || []).map(o => rehydrate(o)).filter(Boolean);
-        if (data.settings) Object.assign(state.settings, { sourceWavelengths: false, lcdView: 'all' }, data.settings);
+        Object.assign(state.settings, { sourceWavelengths: false, lcdView: 'all', eyeActive: false, eye: null }, data.settings);
         restoreView();
         if (data.cam) state.cam = data.cam;
         state.hover = null; state.selection = []; state.selected = null;
@@ -4898,6 +4916,7 @@
     e.target.value = '';
   }
   function restoreView() {
+    eyeUI?.hide();
     trace3Res = null;
     state.pending = null; state.raySel = null;
     const V = window.View3D;
@@ -4936,6 +4955,7 @@
     sync3dControls();
   }
   function exportPNG() {
+    if (isEyeView() && !eyeUI.layout) return eyeUI.savePNG();
     const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = 'ray-optics.png'; a.click();
   }
 
@@ -4961,12 +4981,18 @@
     ];
   }
 
-  function loadLCDDemo() {
+  function loadLCDDemo(eyeMode = false) {
+    const showEye = eyeMode === true && !!eyeUI;
+    eyeUI?.hide();
     state.objects = lcdDemoObjects();
+    if (showEye) {
+      Object.assign(state.objects[0], { pattern: 'image', image: window.EyeUI.testChart(), spread: 120, spreadH: 120 });
+    }
     for (const o of state.objects) o.name = uniqueName(o.type);
     state.cam = { x: 90, y: 0, scale: 1 };
     Object.assign(state.settings, {
       mode: 'rays', emit3d: true, view: '3d', lcdView: 'guide', polRealistic: true,
+      eyeActive: showEye, eye: showEye ? { ...window.EyeOptics.defaults(state.objects), compare: true, ev: 3.5 } : null,
       simulateColors: false, polColor: false, sourceWavelengths: true,
       defaultWavelength: 550, cutoff: 1e-4, maxDepth: 40, maxRays: 80000,
     });
@@ -4974,7 +5000,7 @@
     setTool('select'); setSelection([]);
     trace3Res = null;
     if (window.View3D) window.View3D.setPreset('lcd');
-    pushHistory(); syncGlobals(); setView('3d');
+    pushHistory(); syncGlobals(); setView(showEye ? 'eye' : '3d');
     const right = document.getElementById('right');
     if (right) right.scrollTop = 0;
   }
@@ -5078,19 +5104,24 @@
       get lastResult() { return lastResult; },
       // 3D：视图切换与相机
       setView, is3dView, render3d, syncViewTabs, bindViewTabs,
+      isEyeView, get eyeUI() { return eyeUI; }, serialize,
       setCamPreset, sync3dControls, syncPivot3,
       view3d: (typeof window !== 'undefined' ? window.View3D : null),
     };
   }
 
   /* ============================ 启动 ============================ */
+  if (window.EyeUI) eyeUI = window.EyeUI.install({
+    state, render, renderProps, select, objLabel, pushHistory, scheduleAutosave, loadLCDDemo,
+  });
   buildToolbar();
   bindGlobals();
   bindViewTabs();
   applyTheme(state.settings.theme || 'dark', { render: false });   // 同步面板 CSS 变量
   syncGlobals();
   setTool('select');
-  if (window.location?.hash === '#lcd') loadLCDDemo();
+  if (window.location?.hash === '#eye' && eyeUI) loadLCDDemo(true);
+  else if (window.location?.hash === '#lcd') loadLCDDemo();
   else loadDemo();
   // 以演示场景作为撤销基线；这一步不写盘，防止把上次会话的存档冲掉
   history.stack = []; history.idx = -1; history.key = null;

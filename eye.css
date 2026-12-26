@@ -1,0 +1,99 @@
+/* 人眼视图复用全局明暗主题。观察图固定黑底，对照两侧不做独立增益。 */
+#eyeOpt, #eyeMeter, #eyePane { display:none; }
+#viewTabs { z-index:6; }
+#openEyeDemoBtn { color:var(--accent); }
+.eye-on #left { width:230px; padding:15px 14px 24px; }
+.eye-on #right { width:306px; }
+.eye-on #eyeOpt, .eye-on #eyeMeter { display:block; }
+.eye-on #left > h3, .eye-on #tools, .eye-on #lcdDock, .eye-on #budgetNote, .eye-on #hint, .eye-on #stat, .eye-on #rayPanel { display:none !important; }
+.eye-on #eyePane { display:flex; position:absolute; inset:0; z-index:4; flex-direction:column; padding:10px 16px 14px; background:var(--canvas); }
+.eye-on.eye-layout #eyePane { background:none; pointer-events:none; }
+.eye-layout #eyePane button { pointer-events:auto; }
+.eye-layout #eyeDisplay { display:none; }
+#eyeOpt, #eyePane, #eyeMeter { font-size:12px; color:var(--label); line-height:1.5; }
+:is(#eyePane,#eyeMeter,#eyeOpt) button {
+  min-height:29px; padding:4px 9px; color:var(--label); background:var(--panel2); border:1px solid var(--line);
+  border-radius:6px; font:inherit; cursor:pointer; transition:background .12s, color .12s;
+}
+:is(#eyePane,#eyeMeter,#eyeOpt) button:hover { background:var(--hoverbg); color:var(--ink); border-color:var(--muted); }
+:is(#eyePane,#eyeMeter,#eyeOpt) button[aria-pressed=true] { background:var(--accent); color:white; border-color:transparent; }
+:is(#eyePane,#eyeMeter,#eyeOpt) button:disabled { opacity:.4; cursor:default; }
+.eye-header, .eye-heading, .eye-foot, .eye-actions, .eye-quality, .eye-check { display:flex; align-items:center; gap:8px; }
+.eye-heading, .eye-foot, .eye-actions, .eye-quality { justify-content:space-between; }
+.eye-heading strong { color:var(--ink); font-weight:600; font-size:15px; }
+.eye-caption { margin:16px 0 7px; color:var(--cat); font-weight:600; letter-spacing:.3px; }
+.eye-fields > div { display:grid; grid-template-columns:1fr 92px; align-items:center; margin-bottom:8px; row-gap:3px; }
+.eye-fields input[type=number], #eyeQuality {
+  width:100%; background:var(--input); border:1px solid var(--line); border-radius:6px; padding:4px 6px;
+  font:12px Consolas,monospace; color:var(--ink); min-width:0;
+}
+.eye-fields input[type=range] { grid-column:1/-1; margin:0; height:14px; width:100%; accent-color:var(--accent); cursor:pointer; }
+#eyeQuality { width:92px; font:inherit; }
+.eye-note { margin:10px 0; font-size:11px; color:var(--muted); line-height:1.7; }
+.eye-check { cursor:pointer; margin:8px 0; }
+.eye-check input { margin:0; accent-color:var(--accent); width:14px; height:14px; }
+#eyeOpt .eye-wide { width:100%; color:var(--accent); padding-block:7px; }
+.eye-seg { display:flex; align-items:stretch; gap:3px; }
+:is(#eyePane,#eyeMeter,#eyeOpt) .eye-seg button { flex:1 0 auto; padding-inline:7px; }
+#eyeMeter { padding:6px 0 12px; border-bottom:1px solid var(--line); margin:6px 0 14px; }
+#eyeCondition { color:var(--accent); }
+#eyeVariants { margin-top:10px; }
+#eyeMeter #eyeVariants button { padding-inline:3px; }
+#eyeTable { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
+#eyeTable :is(th,td) { padding:6px 4px; text-align:right; border-bottom:1px solid var(--line); }
+#eyeTable :is(th,td):first-child { text-align:left; }
+#eyeTable th { color:var(--muted); font-weight:400; }
+#eyeTable .selected { background:var(--hoverbg); color:var(--accent); }
+#eyeRatio { color:var(--ink); margin-top:10px; font-weight:600; }
+#eyeMeter.is-busy :is(#eyeTable,#eyeRatio) { opacity:.55; }
+#eyeParts button { display:inline-block; margin:0 4px 5px 0; overflow-wrap:anywhere; }
+.eye-header { min-height:35px; padding-right:150px; margin-bottom:10px; gap:12px; }
+#eyeLayout { flex:none; }
+#eyeLive { color:var(--muted); font-variant-numeric:tabular-nums; }
+.eye-layout #eyeLive { visibility:hidden; }
+#eyeDisplay { min-height:0; flex:1; flex-direction:column; gap:10px; }
+.eye-on:not(.eye-layout) #eyeDisplay { display:flex; }
+.eye-actions { flex-wrap:wrap; padding:10px 0; border-block:1px solid var(--line); }
+#eyeLayers { flex-wrap:wrap; }
+.eye-tools { display:flex; align-items:center; gap:14px; }
+#eyeImages canvas { cursor:zoom-in; }
+#eyeImages.zoomed canvas { cursor:zoom-out; }
+#eyePane #eyeLayers button { padding-inline:12px; }
+.eye-actions .eye-check { margin-block:3px; white-space:nowrap; }
+#eyeImages { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; gap:12px; }
+#eyeImages.stack { flex-direction:column; }
+#eyeImages figure { flex:none; margin:0; width:calc(var(--frame-width, 100px) + 2px); border-radius:8px; overflow:hidden; border:1px solid var(--line); background:#000; }
+#eyeImages figcaption { font-size:12px; line-height:28px; height:28px; padding-inline:12px; background:var(--panel2); color:var(--label); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#eyeImages #eyeCurrent { color:var(--accent); }
+#eyeImages canvas { width:100%; display:block; aspect-ratio:1.6; }
+#eyeMessage { color:var(--warn); text-align:center; }
+#eyeMessage:empty { display:none; }
+#eyeProgress { height:2px; flex:none; background:var(--line); }
+#eyeProgress i { display:block; height:100%; background:var(--accent); }
+#eyePane[aria-busy=false] #eyeProgress i { display:none; }
+.eye-foot { color:var(--muted); font-variant-numeric:tabular-nums; }
+#eyeExport { flex:none; }
+@media (max-height:850px) {
+  .eye-caption { margin-top:10px; margin-bottom:5px; }
+  .eye-fields > div { margin-bottom:5px; row-gap:2px; }
+  .eye-header { margin-bottom:4px; }
+  .eye-actions { padding:6px 0; }
+  .eye-on #eyePane { padding-inline:12px; padding-bottom:8px; }
+  #eyeDisplay { gap:7px; }
+}
+@media (max-width:1120px) {
+  .eye-on #left { width:200px; padding-inline:10px; }
+  .eye-on #right { width:278px; padding-inline:8px; }
+  #eyePane #eyeLayers button { padding-inline:6px; }
+}
+@media (max-width:950px) {
+  .eye-on #eyePane { padding-inline:8px; }
+  #eyeLive { display:none; }
+  .eye-actions { gap:5px; }
+  #eyeLayers { width:100%; }
+  #eyeMeter #eyeVariants { flex-wrap:wrap; }
+  #eyeTable { font-size:11px; }
+  .eye-fields > div { grid-template-columns:1fr 78px; }
+  .eye-on #left { width:178px; }
+  .eye-on #right { width:244px; }
+}

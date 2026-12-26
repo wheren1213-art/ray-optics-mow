@@ -192,12 +192,14 @@
     #lcdDock:has(details[open]) { width: min(440px, 54%); }
     #lcdCompare small { color: var(--muted); font-size: 11px; }
   </style>
+  <link rel="stylesheet" href="eye.css">
 </head>
 
 <body>
   <div id="app">
     <!-- 工具栏 -->
     <div id="left">
+      <section id="eyeOpt"></section>
       <h3>工具</h3>
       <div id="tools"></div>
     </div>
@@ -205,6 +207,7 @@
     <!-- 画布 -->
     <div id="center">
       <canvas id="canvas"></canvas>
+      <div id="eyePane"></div>
       <div id="hint"></div>
       <div id="budgetNote"></div>
       <div id="stat"></div>
@@ -234,6 +237,7 @@
       <div id="viewTabs">
         <button type="button" data-view="2d" class="on">2D</button>
         <button type="button" data-view="3d">3D</button>
+        <button type="button" data-view="eye" id="eyeBtn" title="3D 人眼观察与膜片对照">人眼</button>
       </div>
     </div>
 
@@ -243,6 +247,7 @@
         <button class="btn" id="undoBtn" disabled title="撤销 (Ctrl+Z)">↶ 撤销</button>
         <button class="btn" id="redoBtn" disabled title="重做 (Ctrl+Shift+Z)">↷ 重做</button>
       </div>
+      <section id="eyeMeter"></section>
       <h3>属性</h3>
       <div id="props"></div>
       <div id="rayPanel"></div>
@@ -316,6 +321,7 @@
       <button class="btn" id="copyBtn">复制选中 (Ctrl+D)</button>
       <button class="btn" id="demoBtn">载入演示场景</button>
       <button class="btn" id="lcdDemoBtn">LCD 整屏悬浮成像示例</button>
+      <button class="btn" id="openEyeDemoBtn">人眼观察与双膜对照示例</button>
       <button class="btn" id="circDemoBtn">圆偏振示例（λ/4 + 圆检偏）</button>
       <button class="btn" id="clcDemoBtn">CLC 反射示例</button>
       <a class="btn" id="manualBtn" href="使用说明.html" target="_blank" rel="noopener"
@@ -366,6 +372,7 @@
         &nbsp;&nbsp;<b>现实增强</b>默认关闭。开启后，金属平面镜使用可调的复折射率，单层与正交百叶按波长查铝的光学常数，每次反射都计入 s、p 振幅和相位。壁前介质 n 默认 1.50，暂不计算玻璃前后表面折射。波片按设计波长、入射角和晶体光轴方位修正延迟。选择光线可查看分层反射次数、单次反射后的偏振和实际相位差。勾选「采用各光源波长」可保留偏振着色并分别设定光源波长。<br>
         &nbsp;&nbsp;<b>平面镜</b>「介质折射率」：0 = 金属镜（默认理想导体；开启「现实增强」后按金属 n/k 的复折射率算菲涅耳）；填 1.5 之类则按裸介质表面的菲涅耳反射算，<b>布儒斯特角上 p 分量精确灭掉</b>，反射光变成纯 s；法线入射时圆偏振会翻手性，斜入射时 s/p 相位差使反射变椭圆。分束镜的反射支同样翻手性，透射支保持原偏振。<br>
         &nbsp;&nbsp;局限说清楚：3D 里<b>偏振片 / 圆偏振片 / CLC 圆偏振片 / 波片 / 探测器检偏</b>都按板面内的真实轴向直接算，与 2D 一致；<b>球面透镜</b>走 3D 法线 + 菲涅耳，也准。只有"玻璃块 / 棱柱"这类<b>折射</b>元件，3D 里那条路径是"平面内算 + 面外分量守恒"，偏振只跟着方向做参考系旋转，不做 s/p 分解 —— 需要精确偏振的折射请先看 2D。2D 下全程精确。<br>
+        • 点右上角的<b>人眼</b>，调节眼位、观察方向和瞳孔直径。用「人眼观察与双膜对照示例」比较同一眼位的主像、鬼像和直通光。点画面可同步放大局部。详见手册第 13.8 节。<br>
         • <b>2D / 3D 视图</b>（画布右上角切换）：<b>2D 是母版</b>，3D 是它的立体呈现；3D 里能选中、框选、删改属性，但<b>不能在 3D 里拖动元件本体</b>（位置仍用 2D 画布或右侧面板的坐标改）。<br>
         &nbsp;&nbsp;<b>2D 就是 3D 的侧视图</b>：2D 平面即 3D 空间里那张竖直平面，<b>Z 轴恒为竖直向上、不随拖动倾斜</b>；视角下拉选“侧视”时 3D 画面与 2D 画布逐点重合。<br>
         &nbsp;&nbsp;3D 里的操作：<b>右键拖</b>＝绕旋转中心转动（转盘式，竖直轴不会跟着歪）、<b>中键拖</b>＝平移视图（不改朝向，没有中键就 <code>空格+左键</code> 或 <code>Alt+左键</code>）、<b>滚轮</b>＝缩放；<b>左键</b>＝点选元件，空白处按下再拖＝框选（<code>Shift</code> 叠加选区）。右下角的轴标指示 x / 纵深 / 竖直三个方向。<br>
@@ -382,6 +389,8 @@
 
   <script src="optics.js"></script>
   <script src="view3d.js"></script>
+  <script src="eye.js"></script>
+  <script src="eye-ui.js"></script>
   <script src="app.js"></script>
 </body>
 

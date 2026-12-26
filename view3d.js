@@ -661,6 +661,59 @@
     }
   }
 
+  // 眼位示意。虚线是当前视场，实线是对应膜组合中真正进入瞳孔的少量光线。
+  function drawEye(ctx, W, H, eye, guides, theme) {
+    const { add, mul } = O.vec, f = global.EyeOptics.frame(eye);
+    const center = add(f.center, mul(f.forward, f.focus)), w = f.tan * f.focus;
+    const corners = [[-1,-1],[1,-1],[1,1],[-1,1]].map(([x,y]) =>
+      add(add(center, mul(f.right, w * x)), mul(f.down, w * y / 1.6)));
+    const cyan = '#36cabb', colors = ['#36cabb','#ef8656','#aa8dff','#aa8dff'];
+    ctx.save();
+    ctx.strokeStyle = theme.textSoft || '#8fa6c5';
+    ctx.setLineDash([4, 5]); ctx.globalAlpha = 0.52; ctx.lineWidth = 1;
+    ctx.beginPath();
+    corners.forEach((p, i) => {
+      strokeSeg(ctx, p, corners[(i + 1) % 4], W, H);
+      strokeSeg(ctx, f.center, p, W, H);
+    });
+    ctx.stroke();
+    ctx.globalAlpha = 0.9; ctx.lineWidth = 1.5; ctx.strokeStyle = cyan;
+    ctx.beginPath(); strokeSeg(ctx, f.center, center, W, H); ctx.stroke();
+    ctx.setLineDash([]);
+    const layers = eye.layer === 'main' ? [0] : eye.layer === 'ghost' ? [1] :
+      eye.layer === 'straight' ? [2,3] : eye.layer === 'stray' ? [1,2,3] : [0,1,2,3];
+    ctx.lineWidth = 1;
+    for (const k of layers) {
+      ctx.strokeStyle = colors[k]; ctx.globalAlpha = 0.5;
+      for (const path of guides?.[k] || []) {
+        ctx.beginPath();
+        for (let i = 1; i < path.length; i++) strokeSeg(ctx, path[i-1], path[i], W, H);
+        ctx.stroke();
+      }
+    }
+    const q = project(f.center, W, H), p = project(center, W, H);
+    ctx.globalAlpha = 1; ctx.lineWidth = 1.6; ctx.strokeStyle = cyan;
+    if (p) {
+      ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 2 * Math.PI); ctx.stroke();
+    }
+    if (q) {
+      // 白色外环是可见标注，中央圆点为按投影比例绘制的入瞳。
+      ctx.fillStyle = '#071722';
+      ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(9, f.radius * q.s + 3), 0, 2*Math.PI);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = cyan;
+      ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.5, f.radius * q.s), 0, 2*Math.PI); ctx.fill();
+      ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText('瞳孔 Ø ' + Number(eye.diameter.toFixed(2)) + ' mm', q.x + 14, q.y + 4);
+    }
+    ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'left';
+    ['主像','鬼像','直通 / 绕板'].forEach((label,i) => {
+      ctx.fillStyle = colors[i];
+      ctx.fillText('━ ' + label, 14 + i * 72, H - 36);
+    });
+    ctx.restore();
+  }
+
   function render(opts) {
     const { ctx, W, H, objects, theme, result, selected, hover, box } = opts;
     /* 逐条光线上色（偏振着色时由 app 传进来）。返回 [r,g,b]（0..255）或 null=用默认光线色。
@@ -822,7 +875,7 @@
     }
 
     // 光线：在元件之上叠加，远处淡
-    if (result && result.rays) {
+    if (!opts.eye && result && result.rays) {
       const rc = theme.ray || [1, 0.82, 0.31];
       /* 射向 far 的光线在透视下会一路汇聚到消失点。
          截断距离必须**大于相机到画面边缘的距离**，否则光线会在画面中间凭空断掉
@@ -889,7 +942,8 @@
       }
     }
 
-    if (result?.lcd && !['stray', 'blocked'].includes(opts.settings?.lcdView)) drawAerial(ctx, W, H, result.lcd);
+    if (opts.eye && global.EyeOptics) drawEye(ctx, W, H, opts.eye, opts.eyeGuides, theme);
+    else if (result?.lcd && !['stray', 'blocked'].includes(opts.settings?.lcdView)) drawAerial(ctx, W, H, result.lcd);
 
     // 相机提示
     ctx.globalAlpha = 0.5;

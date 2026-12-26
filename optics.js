@@ -1244,6 +1244,21 @@
   }
   function louverHalfAngle(o) { return Math.atan(louverTau(o)); }
 
+  // 观察器反求出候选入射光后，仍需在同一入射位置验证两层各自的真实反射次数。
+  function louverCounts(o, P, u0, dn, b1, b2) {
+    const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));   // 单层厚度 = 该层的通道深度
+    const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));   // 单胞宽度 = 条间距
+    const A = o.p1, C = mid(o.p1, o.p2);
+    const modp = (a) => ((a % p) + p) % p;
+
+    // 第 1 层按 b1 排条：只看 b1 方向的漂移；第 2 层按 b2 排条：只看 b2 方向的漂移
+    const u1 = dot(u0, b1), u2 = dot(u0, b2);
+    const f1 = modp(dot(sub(P, A), b1)), f2 = modp(dot(sub(P, C), b2));
+    const k1 = louverBounceCount((Math.abs(u1) / dn) * t, u1 > 0 ? p - f1 : f1, p);
+    const k2 = louverBounceCount((Math.abs(u2) / dn) * t, u2 > 0 ? p - f2 : f2, p);
+    return { k1, k2 };
+  }
+
   function louverInteract(ray, hit, o, e3, scene) {
     const realistic = !!scene?.settings?.polRealistic;
     const u0 = norm(ray.dir);
@@ -1255,18 +1270,8 @@
     const dn = Math.abs(dot(u0, n));
     if (dn < 1e-9) return [makeChild(hit.point, mul(u0, -1), ray)];   // 贴着板面走：当作全反射
 
-    const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));   // 单层厚度 = 该层的通道深度
-    const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));   // 单胞宽度 = 条间距
-    const { b1, b2 } = louverFrame(o, v1, v2);              // 两族管壁的法线（已按方位角转过）
-    const P = hit.point;
-    const A = o.p1, C = mid(o.p1, o.p2);
-    const modp = (a) => ((a % p) + p) % p;
-
-    // 第 1 层按 b1 排条：只看 b1 方向的漂移；第 2 层按 b2 排条：只看 b2 方向的漂移
-    const u1 = dot(u0, b1), u2 = dot(u0, b2);
-    const f1 = modp(dot(sub(P, A), b1)), f2 = modp(dot(sub(P, C), b2));
-    const k1 = louverBounceCount((Math.abs(u1) / dn) * t, u1 > 0 ? p - f1 : f1, p);
-    const k2 = louverBounceCount((Math.abs(u2) / dn) * t, u2 > 0 ? p - f2 : f2, p);
+    const { b1, b2 } = louverFrame(o, v1, v2);
+    const { k1, k2 } = louverCounts(o, hit.point, u0, dn, b1, b2);
 
     if (realistic) {
       const walls = [{ index: 1, count: k1, normal: b1 }, { index: 2, count: k2, normal: b2 }];
@@ -1850,6 +1855,18 @@
     return { points, rows, cols, full, requested, count: Math.min(requested, max) };
   }
 
+  function lcdPolarizationAxis(o, f) {
+    if (!['p', 's', 'linear'].includes(o.polarization)) return null;
+    const angle = ((o.polarization === 's' ? 90 : 0) + o.polAngle) * Math.PI / 180;
+    return add(mul(f.u, Math.cos(angle)), mul(f.v, Math.sin(angle)));
+  }
+
+  // 线偏振轴固定在屏幕上，对斜向光线按横截面投影。
+  function lcdStokes(o, axis, dir, brightness) {
+    return axis ? polRot([brightness, brightness, 0, 0], -polAngleOf(dir, axis))
+      : sourceStokes(o, dir, brightness);
+  }
+
   // 采用低差异角采样，换算 dΩ 后按朗伯余弦加权。白屏总功率与行、列、每点采样数无关。
   function lcdEmit(o, settings = {}, world = false) {
     const f = panelFrame(o, world), grid = lcdGrid(o, settings, world);
@@ -1860,9 +1877,7 @@
     const b = grid.full ? Math.min(179.8, Math.max(0, o.spreadH)) * deg : 0;
     const wl = defaultWavelengthOf(settings, o) ?? 550;
     const seeds = [];
-    const angle = ((o.polarization === 's' ? 90 : 0) + o.polAngle) * deg;
-    const axis = add(mul(f.u, Math.cos(angle)), mul(f.v, Math.sin(angle)));
-    const linear = ['p', 's', 'linear'].includes(o.polarization);
+    const axis = lcdPolarizationAxis(o, f);
     const { count, rows, cols } = grid;
     for (const cell of grid.points) {
       const rgb = cell.color;
@@ -1886,13 +1901,9 @@
       for (const { dir, w } of dirs) {
         const brightness = total * w / sum;
         const seed = { origin, dir, brightness, wavelength: wl, lcd: cell };
-        if (linear) {
-          // LCD 的贴膜轴固定在屏幕上。将它投影到各条斜光线的横向平面。
-          const psi = polAngleOf(dir, axis);
-          seed.S = polRot([brightness, brightness, 0, 0], -psi);
-          const sp = spOfS(seed.S);
-          seed.bs = sp.s; seed.bp = sp.p;
-        } else applySourcePol(seed, o);
+        seed.S = lcdStokes(o, axis, dir, brightness);
+        const sp = spOfS(seed.S);
+        seed.bs = sp.s; seed.bp = sp.p;
         seeds.push(seed);
       }
     }
@@ -3235,18 +3246,13 @@
   // 点光源 / 角度光源：光锥（或整球）。角度光源的锥是**椭圆锥**：
   // 面内（上下，元件平面里的 p 方向）半张角 = spread/2，
   // 纵深（左右，垂直于平面的 q 方向）半张角 = spreadH/2。
-  function coneSource3(o, S) {
-    const N = Math.max(1, Math.round((S.rayDensity ?? 0.1) * 500));
+  function coneFrame3(o) {
     const spread = Math.max(0, Math.min(360, o.spread ?? 360));
     const spreadH = Math.max(0, Math.min(360, o.spreadH ?? spread));
     const rot = (o.rot || 0) * Math.PI / 180;
     const a = norm(D3(o, { x: Math.sin(rot), y: Math.cos(rot) }));
     const B = perpBasis3(a, frame3(o).e3);
     const origin = P3(o, { x: o.x ?? 0, y: o.y ?? 0 });
-    const wl = defaultWavelengthOf(S, o);
-    const br = Math.min((o.brightness ?? 1) / N, 1);
-    const rays = [];
-    const push = (dir) => rays.push(applySourcePol({ origin, dir, wavelength: wl, brightness: br }, o));
     /* 把纵深分量乘一个 k，使 φ=90° 处的出射角恰好是 spreadH/2：
        tan(αh) = k·tan(αv) ⇒ k = tan(αh)/tan(αv)。k=1 时公式与圆锥逐位相同（不改变旧行为）。
        张角 >90° 时 tan 变号，形状因子改用 89.5° 封顶 —— 那种超宽光锥本来就没法用椭圆描述。 */
@@ -3254,6 +3260,16 @@
     const hh = Math.min(89.5, spreadH / 2) * Math.PI / 180;
     const tv = Math.tan(vv);
     const k = Math.max(0, Math.min(1e6, tv > 1e-9 ? Math.tan(hh) / tv : 1));
+    return { origin, a, B, k, spread };
+  }
+
+  function coneSource3(o, S) {
+    const N = Math.max(1, Math.round((S.rayDensity ?? 0.1) * 500));
+    const { origin, a, B, k, spread } = coneFrame3(o);
+    const wl = defaultWavelengthOf(S, o);
+    const br = Math.min((o.brightness ?? 1) / N, 1);
+    const rays = [];
+    const push = (dir) => rays.push(applySourcePol({ origin, dir, wavelength: wl, brightness: br }, o));
     if (spread >= 360 - 1e-9) {
       for (let i = 0; i < N; i++) {
         const u = 1 - (2 * (i + 0.5)) / N;          // cosθ 均匀 → 球面上均匀
@@ -3823,6 +3839,7 @@
     // 3D 扩展层
     frame3, P3, L3, D3, center2d, revAxis2d, axisCoords, intersect3, intersect3Rev, intersect3Prism,
     isPrism, sweepHalf, local2d, prismInteract3, proxy3, emit3, cross3,
+    lcdPolarizationAxis, lcdStokes, defaultWavelengthOf, louverCounts, coneFrame3,
     panelFrame, panelPoint, lcdGrid, lcdRayVisible, controlResponse, windowWidthAt, windowOutline,
     REV_TYPES, REV_REFRACT, revInteract3, pathPolyline,
     louverInteract, louverTau, louverHalfAngle, louverBounceCount, louverFrame, LOUVER_RHO,
