@@ -2783,6 +2783,8 @@
           const rd = sub(d, mul(n, 2 * c));
           kids.push(makeChild(hit.point, rd, ray, undefined, null, refl));
         }
+        // 透射与反射可以同时存在。记录透射支的 S0，不能把反射支并入透射功率。
+        hit.transmittedPower = Math.max(0, trans[0]);
         if (trans[0] > 1e-12) kids.push(makeChild(hit.point, d, ray, undefined, null, trans));
         return kids;
       },
@@ -3525,6 +3527,88 @@
   }
 
   /* ===================== 追踪主循环 ===================== */
+  // 成像方向由每层的奇偶性决定，不能只看总次数。单层最多翻转一个方向。
+  function louverDirection(lv) {
+    if (!lv || lv.trapped || !lv.layers.length || lv.layers.some(l => l.section?.back)) return 'other';
+    const odd = lv.layers.reduce((n, l) => n + l.count % 2, 0);
+    return ['straight', 'ghost', 'main'][odd];
+  }
+
+  // 反射次数沿整条光路累计。方向相对最后一块百叶，和从板面出射的方向分组一致。
+  function louverPath(ray) {
+    const events = ray.events || [];
+    let last = -1, count = 0;
+    for (let i = 0; i < events.length; i++) {
+      const lv = events[i].louver;
+      if (!lv) continue;
+      last = i;
+      for (const l of lv.layers) count += l.count;
+    }
+    const bounce = last < 0 ? 'bypass' : count >= 2 ? 'many' : count === 1 ? 'one' : 'zero';
+    return { bounce, direction: louverDirection(events[last]?.louver), last };
+  }
+
+  function isAnalyzer(obj) {
+    return obj && (obj.type === 'polarizer' || obj.type === 'circularPolarizer' || obj.type === 'clcPolarizer');
+  }
+
+  function powerSum() { return { hits: 0, before: 0, after: 0 }; }
+
+  function powerGroup() {
+    return { ...powerSum(), main: powerSum(), ghost: powerSum(), straight: powerSum(), pairs: new Map() };
+  }
+
+  function addPower(sum, ev) {
+    sum.hits++;
+    sum.before += ev.brightness;
+    sum.after += ev.afterPower;
+  }
+
+  // 不按末端亮度或着色像素计能量。分束后数条路径可能共享同一个检偏片命中事件。
+  // 在最后一块百叶之后按物理片分开累计，未到片、绕过百叶或只经过上游起偏片均不计。
+  function analyzeLouverPaths(rays) {
+    const planes = new Map(), upstream = new Set(), counted = new Set(), lastRay = new Map();
+    const rows = rays.map((ray, index) => {
+      const row = louverPath(ray);
+      if (row.direction === 'other') return row;
+      const events = ray.events;
+      let next = null;
+      for (let i = events.length - 1; i > row.last; i--) {
+        const ev = events[i], obj = ev.obj;
+        if (!isAnalyzer(obj) || !Number.isFinite(ev.afterPower)) continue;
+        // 顺序以真实命中为准，与元件创建顺序无关。反向重过同一片只取末次。
+        if (lastRay.get(obj) === index) continue;
+        lastRay.set(obj, index);
+        if (next) upstream.add(obj);
+        next = obj;
+        if (counted.has(ev)) continue;
+        counted.add(ev);
+        if (!planes.has(obj)) {
+          planes.set(obj, { all: powerGroup(), zero: powerGroup(), one: powerGroup(), many: powerGroup() });
+        }
+        const plane = planes.get(obj);
+        const layers = events[row.last].louver.layers;
+        // 从背面入射仍以“第 1 层 + 第 2 层”列出。
+        const pair = layers.length === 1 ? String(layers[0].count)
+          : layers[0].index === 2 ? layers[1].count + '+' + layers[0].count
+          : layers[0].count + '+' + layers[1].count;
+        for (const group of [plane.all, plane[row.bounce]]) {
+          addPower(group, ev);
+          addPower(group[row.direction], ev);
+          if (!group.pairs.has(pair)) {
+            group.pairs.set(pair, { ...powerSum(), pair, direction: row.direction, index,
+              count: layers.reduce((n, layer) => n + layer.count, 0) });
+          }
+          addPower(group.pairs.get(pair), ev);
+        }
+      }
+      return row;
+    });
+    // 若不同分支上有独立的末片，不能把各自的能量相加当作同一测量面。
+    const ends = [...planes.keys()].filter(obj => !upstream.has(obj));
+    return { rows, planes, analyzer: ends.length === 1 ? ends[0] : null };
+  }
+
   // 按百叶上的实际入射事件统计，避免下游分束重复计算共同的上游光路。
   function recordLouver(stats, board, event) {
     let s = stats.get(board);
@@ -3545,8 +3629,8 @@
     if (event.trapped) increment('trapped');
     else if (layers[0].section?.back) increment('returned');
     else if (layers.length === 2) {
-      const odds = (layers[0].count % 2) + (layers[1].count % 2);
-      increment(['even','ghost','main'][odds]);
+      const kind = louverDirection(event);
+      increment(kind === 'straight' ? 'even' : kind);
     }
   }
 
@@ -3679,8 +3763,8 @@
         depth: r.depth, brightness: r.brightness, S: r.S ? r.S.slice() : null,
         branch: children ? children.length : 0,
         // 即使出射弱到被下一步截断，也能区分入射功率和元件后的实际功率。
-        ...(children?.length===1 && (louver || best.obj.type==='polarizer' || best.obj.type==='circularPolarizer')
-          ? {afterPower:children[0].brightness} : {}),
+        ...(best.obj.type === 'clcPolarizer' ? { afterPower: best.transmittedPower }
+          : children?.length === 1 && (louver || isAnalyzer(best.obj)) ? { afterPower: children[0].brightness } : {}),
         ...(louver ? { louver } : {}),
         ...(best.film ? { film: best.film } : {}),
         ...(children?.[0]?.waveplate ? { waveplate: children[0].waveplate } : {}),
@@ -4037,6 +4121,7 @@
     panelFrame, panelPoint, lcdGrid, lcdRayVisible, controlResponse, filmFullAngle, windowWidthAt, windowOutline,
     REV_TYPES, REV_REFRACT, revInteract3, pathPolyline,
     louverInteract, louverTau, louverHalfAngle, louverBounceCount, louverFrame, wallSamples, LOUVER_RHO,
+    louverDirection, louverPath, isAnalyzer, analyzeLouverPaths,
     louver1Interact, louver1Frame, aluminumIndex, louverReflection, waveplateResponse,
     /* 3D 下 interact 的 `this` 是临时代理壳，hit.obj 因此不等于场景里的元件。
        凡是要按元件反查命中记录的地方，先过一遍这个函数。 */

@@ -3201,5 +3201,104 @@ function panelButton(text) {
   check('反射对比 | 切到单层示例恢复全部光路', st.bounceFilter === 'all' && visible().length === 75);
 }
 
+// 两种筛选可同时使用。方向切换只改显示，光强始终相对次数组和全部透射光计算。
+{
+  const names = ['main','ghost','straight'];
+  const close = (a,b) => Math.abs(a-b) < 1e-10;
+  const visible = () => app.lastResult.rays.filter((r,i) => app.matchesBounces(i));
+  const expected = {
+    3:   {all:[19,18,13], zero:[0,0,0], one:[0,3,0], many:[19,15,13]},
+    .95: {all:[23,15,12], zero:[0,0,6], one:[0,7,0], many:[23,8,6]}
+  };
+  for (const t of [3,.95]) {
+    app.loadReflectionDemo('all', t);
+    const {planes,analyzer} = app.louverAnalysis;
+    const samples = planes.get(analyzer), trace = app.lastResult, json = app.serialize(), cursor = app.history.idx;
+    for (const [key,counts] of Object.entries(expected[t])) {
+      app.setBounceFilter(key);
+      const sum = samples[key];
+      for (const [n,kind] of names.entries()) {
+        app.setDirectionFilter(kind);
+        const shown = visible();
+        const after = shown.reduce((v,r) => v + r.events.find(e=>e.obj.type==='polarizer').afterPower,0);
+        check('透射分组 | '+t+' mm '+key+' × '+kind, shown.length===counts[n] && shown.length===sum[kind].hits &&
+          shown.every(r => {
+            const l = r.events.find(e=>e.louver).louver.layers;
+            const flipped = (l[0].count%2) + (l[1].count%2);
+            return flipped === 2-n;
+          }) && close(after,sum[kind].after));
+      }
+      check('透射分组 | '+t+' mm '+key+' 片后总和', close(sum.after,names.reduce((s,k)=>s+sum[k].after,0)));
+    }
+    check('透射分组 | 分组不改能量、存档和历史', app.louverAnalysis.planes===planes && app.lastResult===trace &&
+      json===app.serialize() && cursor===app.history.idx);
+  }
+  app.loadReflectionDemo('many',3,'ghost');
+  const {all,many} = app.louverAnalysis.planes.get(st.objects[4]);
+  const pct = (x,y) => (x*100/y).toFixed(2);
+  check('透射分组 | 原始末片后能量占比', names.map(k=>pct(all[k].after,all.after)).join(',')==='43.68,27.31,29.01' &&
+    names.map(k=>pct(many[k].after,many.after)).join(',')==='50.92,15.26,33.82' &&
+    pct(many.ghost.after,all.after)==='13.09' && pct(many.ghost.after,many.ghost.before)==='43.05');
+  check('透射分组 | 反射分配明细', many.pairs.get('1+1').hits===5 && many.pairs.get('1+2').direction==='ghost' &&
+    many.pairs.get('2+2').direction==='straight' && !many.pairs.has('0+1'));
+  check('透射分组 | 分享次数、方向和厚度，旧链接仍可用', visible().length===15 &&
+    app.reflectionRoute('many',3,'ghost')==='#reflection?show=many&image=ghost' &&
+    app.reflectionRoute('all',.95,'main')==='#reflection?thickness=0.95&image=main' &&
+    app.reflectionRoute('all',3)==='#reflection' && !app.reflectionRoute('one',3,'other'));
+  app.selectRay(many.pairs.get('1+2').index);
+  check('透射分组 | 可探测符合条件的路径', !!app.selectedRay());
+  app.setDirectionFilter('main');
+  app.selectRay(many.pairs.get('1+2').index);
+  check('透射分组 | 切组后清除选中，不可重选隐藏方向', !app.selectedRay() && visible().length===19);
+  app.setBounceFilter('one');
+  check('透射分组 | 单次反射没有主像，也不可拾取', !visible().length && !app.rayHitAt({x:400,y:300},10000));
+  app.setBounceFilter('many');
+  app.setView('3d');
+  const full = app.louverAnalysis.planes.get(st.objects[4]);
+  check('透射分组 | 完整 3D 空间发光', visible().length===43 && full.many.ghost.hits===108 &&
+    pct(full.many.ghost.after,full.many.after)==='40.71');
+  app.loadReflectionDemo();
+  check('透射分组 | 重载恢复全部方向', st.directionFilter==='all' && visible().length===50);
+}
+
+// 另放无检偏探测器。按真实进出板方向的两个投影是否反号分类，不借用分组函数。
+for (const thickness of [3,.95]) for (const dim3 of [false,true]) {
+  app.loadReflectionDemo('all',thickness);
+  if (dim3) app.setView('3d');
+  const plane=app.louverAnalysis.planes.get(st.objects[4]);
+  const meter=Optics.TYPES.detector.create({p1:{x:-4000,y:-85},p2:{x:4000,y:-85}});
+  const result=Optics.trace({objects:[meter,...st.objects],settings:st.settings,dim3});
+  const axes=d=>[d.x+(d.z??0),d.x-(d.z??0)]; // 方位 45°，两层分别沿 x+z 和 x-z
+  const sums=[0,0,0], many=[0,0,0];
+  for (const ray of result.rays) {
+    const i=ray.events.findIndex(ev=>ev.obj.type==='louver');
+    const [a,b,c]=ray.points.slice(i,i+3);
+    const out=axes(Optics.vec.sub(c,b));
+    const flips=axes(Optics.vec.sub(b,a)).filter((x,j)=>x*out[j]<0).length;
+    const reading=ray.events.find(ev=>ev.obj===meter).brightness;
+    sums[flips]+=reading;
+    if (ray.events[i].louver.layers.reduce((n,l)=>n+l.count,0)>=2) many[flips]+=reading;
+  }
+  const energy=result.hits.reduce((n,h)=>n+h.s+h.p,0);
+  check('末片后加探测器 | '+thickness+' mm '+(dim3?'3D':'2D')+' 方向和功率独立核对',
+    result.hits.length===plane.all.hits && Math.abs(energy-plane.all.after)<1e-12 &&
+    ['straight','ghost','main'].every((k,i)=>Math.abs(sums[i]-plane.all[k].after)<1e-12 &&
+      Math.abs(many[i]-plane.many[k].after)<1e-12));
+}
+{
+  app.loadLCDDemo();
+  app.setDirectionFilter('main');
+  const shown=()=>app.lastResult.rays.filter((r,i)=>app.matchesBounces(i));
+  check('整屏分类 | 主像逐条通过像点核验', shown().length===app.lastResult.lcd.focused && shown().length>0 &&
+    shown().every(r=>r.lcdPath==='focus'));
+  const full=app.lastResult;
+  st.includeStops=true;
+  app.render();
+  check('整屏分类 | 可查看被开窗膜挡住的路径，整屏计算不受影响',
+    shown().some(r=>r.lcdPath==='blocked') && app.lastResult===full);
+  app.loadReflectionDemo();
+  check('整屏分类 | 切换示例恢复默认选择', !st.includeStops && st.directionFilter==='all');
+}
+
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
 process.exit(fail ? 1 : 0);

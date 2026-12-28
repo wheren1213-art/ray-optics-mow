@@ -95,6 +95,8 @@
     #bounceBar button[aria-pressed=true] b { color:inherit; }
     #bounceNote:not(:empty) { margin:6px 7px 4px; color:var(--cat); line-height:1.55; }
     #bounceBar[data-empty=true] #bounceNote { color:var(--warn); }
+    #includeStopsRow:not([hidden]) { display:flex; align-items:center; gap:4px; padding:5px 4px 0; color:var(--cat); cursor:pointer; }
+    #includeStops { accent-color:var(--accent); margin:0 3px; }
     #reflectionPlate { padding:10px; margin:8px 0; background:var(--input); }
     #reflectionPlate strong { color:var(--ink); }
     .reflection-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px; }
@@ -123,6 +125,48 @@
       #bounceBar button { min-height:32px; }
     }
     /* 右侧面板 */
+    #directionActions { padding-top:4px; margin-top:4px; border-top:1px solid var(--line); }
+    .bounce-actions button { flex:1 0 auto; }
+    #directionActions [data-direction=main], [data-power-kind=main], [data-kind=main] { --ray-kind:var(--ok); }
+    #directionActions [data-direction=ghost], [data-power-kind=ghost], [data-kind=ghost] { --ray-kind:var(--warn); }
+    #directionActions [data-direction=straight], [data-power-kind=straight], [data-kind=straight] { --ray-kind:var(--accent); }
+    #directionActions button[aria-pressed=true]:not([data-direction=all]) { background:var(--chip); color:var(--ink); border-color:var(--ray-kind); }
+    #directionActions button:not([data-direction=all]) b { color:var(--ray-kind); }
+    #analyzerPower { margin:10px 0; padding:9px; color:var(--label); font-size:11.5px; font-variant-numeric:tabular-nums;
+      border:1px solid var(--line); border-radius:9px; background:var(--input); line-height:1.55; }
+    #analyzerPower[hidden], .eye-on #analyzerPower { display:none; }
+    .pa-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:2px; }
+    .pa-head strong { color:var(--ink); font-size:13px; }
+    #powerScope { color:var(--cat); font-size:11px; }
+    #powerTarget { color:var(--cat); overflow-wrap:anywhere; }
+    #powerPlane { margin-top:5px; width:100%; padding:5px; font:inherit; background:var(--panel); border:1px solid var(--line); color:var(--ink); border-radius:5px; }
+    .pa-track { height:7px; display:flex; border-radius:5px; overflow:hidden; background:var(--line); margin:8px 0 5px; }
+    .pa-track i { background:var(--ray-kind); }
+    .pa-row { display:grid; grid-template-columns:1.06fr .73fr 1.15fr 1.05fr; gap:3px; width:100%; padding:4px;
+      align-items:center; color:var(--label); text-align:right; font:inherit; background:none; border:1px solid transparent; border-radius:5px; }
+    .pa-row > :first-child { text-align:left; }
+    .pa-label { font-size:10.5px; padding-block:2px; color:var(--cat); }
+    .pa-row[data-power-kind] span:first-child::before { content:''; display:inline-block; height:7px; width:7px;
+      background:var(--ray-kind); border-radius:50%; margin-right:5px; vertical-align:1px; }
+    button.pa-row { cursor:pointer; }
+    button.pa-row:hover { background:var(--hoverbg); color:var(--ink); }
+    .pa-row[aria-pressed=true] { border-color:var(--ray-kind); color:var(--ink); background:var(--chip); }
+    div.pa-row[data-after] { border-top-color:var(--line); border-radius:0; font-weight:600; color:var(--ink); }
+    #analyzerPower p { font-size:11px; margin:4px 1px; color:var(--cat); }
+    #analyzerPower summary { color:var(--accent); cursor:pointer; padding:3px 0; }
+    #powerNotice:not(:empty) { color:var(--cat); margin-top:4px; }
+    .pa-details table { table-layout:fixed; width:100%; border-spacing:0; }
+    .pa-details :is(td,th) { padding:3px 2px; font-weight:400; text-align:right; }
+    .pa-details th:first-child { text-align:left; width:20%; }
+    .pa-details thead th { color:var(--cat); border-bottom:1px solid var(--line); }
+    .pa-details .pa-row { grid-template-columns:1.1fr .95fr .75fr 1.2fr; overflow-wrap:anywhere; }
+    .pa-pairs { max-height:204px; overflow-y:auto; scrollbar-width:thin; }
+    @media (max-width:595px) {
+      #bounceBar { font-size:11.5px; }
+      #bounceBar button { padding-inline:5px; }
+      #bounceBar button b { margin-left:3px; }
+      .pa-row { padding-block:6px; }
+    }
     #right { width: 300px; background: var(--panel); border-left: 1px solid var(--line); padding: 12px; overflow-y: auto; }
     #right h3 { font-size: 13px; margin: 16px 0 8px; color: var(--muted); letter-spacing: .5px; }
     #right h3:first-child { margin-top: 0; }
@@ -295,14 +339,22 @@
       <div id="eyePane"></div>
       <div id="scanPane"></div>
       <div id="rayCorner">
-        <section id="bounceBar" hidden aria-label="按百叶反射次数筛选">
+        <section id="bounceBar" hidden aria-label="按百叶反射次数和出射方向筛选">
           <div class="bounce-actions" role="group" aria-label="整条光路在所有百叶上的反射总次数">
-            <span>百叶反射</span>
+            <span>反射次数</span>
             <button type="button" data-bounce="all" title="显示全部光路，包含未进入百叶的光">全部<b>0</b></button>
             <button type="button" data-bounce="zero" title="只看进入百叶后从未撞壁的光">零次<b>0</b></button>
             <button type="button" data-bounce="one" title="只看在百叶中总共反射一次的光">一次<b>0</b></button>
             <button type="button" data-bounce="many" title="只看在百叶中总共反射两次及以上的光">多次<b>0</b></button>
           </div>
+          <div class="bounce-actions" id="directionActions" role="group" aria-label="按百叶出射方向继续筛选">
+            <span>出射方向</span>
+            <button type="button" data-direction="all" title="显示当前反射次数下的所有方向">全部<b>0</b></button>
+            <button type="button" data-direction="main" title="正交百叶两层均反射奇数次，例如 1+1、1+3">主像<b>0</b></button>
+            <button type="button" data-direction="ghost" title="仅一层为奇数次，例如 1+0、2+1">鬼像<b>0</b></button>
+            <button type="button" data-direction="straight" title="两层均为偶数次，恢复原方向，例如 0+0、2+0、2+2">直通光<b>0</b></button>
+          </div>
+          <label id="includeStopsRow" hidden title="默认只按方向显示已出射的光路。勾选后也能排查被遮挡、过弱或追迹终止的路径。"><input id="includeStops" type="checkbox"><span></span></label>
           <div id="bounceNote" role="status" aria-live="polite"></div>
         </section>
         <div id="hint"></div>
@@ -351,7 +403,7 @@
       <section id="reflectionPlate" hidden>
         <div class="reflection-heading">
           <strong>双波片检偏 · 正交百叶</strong>
-          <button id="reflectionShare" type="button" hidden title="复制默认 2D 示例的链接，保留所选单层厚度和反射分组。自定义修改请另存 JSON。">复制示例链接</button>
+          <button id="reflectionShare" type="button" hidden title="复制默认 2D 示例的链接，保留单层厚度、反射次数和出射方向。自定义修改请另存 JSON。">复制示例链接</button>
         </div>
         <div class="plate-actions" role="group" aria-label="仅切换百叶单层厚度">
           <button type="button" data-plate="3" title="单层厚度恢复为原场景的 3 mm">原始 3 mm</button>
@@ -360,6 +412,12 @@
         <span id="reflectionStatus"></span>
         <span id="reflectionCopied" role="status" aria-live="polite"></span>
         <input id="reflectionUrl" type="text" readonly hidden aria-label="可手动复制的示例链接">
+      </section>
+      <section id="analyzerPower" hidden aria-label="百叶后偏振片光强统计">
+        <div class="pa-head"><strong>偏振片后光强</strong><span id="powerScope"></span></div>
+        <div id="powerTarget"></div>
+        <div id="powerReadings"></div>
+        <div id="powerNotice" role="status"></div>
       </section>
       <h3>属性</h3>
       <div id="props"></div>
@@ -512,7 +570,7 @@
     </div>
   </div>
 
-  <script src="optics.js?v=channels2"></script>
+  <script src="optics.js?v=power1"></script>
   <script src="view3d.js?v=reflection1"></script>
   <script src="eye.js?v=channels1"></script>
   <script src="scan.js?v=621"></script>
@@ -522,7 +580,7 @@
   <script src="compare/presets.js"></script>
   <script src="compare/readings.js?v=channels1"></script>
   <script src="compare/compare.js"></script>
-  <script src="app.js?v=reflection2"></script>
+  <script src="app.js?v=power1"></script>
 </body>
 
 </html>

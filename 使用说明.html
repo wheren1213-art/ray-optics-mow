@@ -93,8 +93,8 @@
   td:first-child { white-space:nowrap; }
   .card table th:nth-child(2), .card table td:nth-child(2) { white-space:nowrap; }
   .card table th:nth-child(3), .card table td:nth-child(3) { width:100%; }
-  #reflection table :is(th,td):not(:first-child) { width:21%; text-align:center; }
-  @media (max-width:520px) { #reflection table :is(th,td) { padding:6px 3px; font-size:12px; } }
+  :is(#reflection,#image-power) table :is(th,td):not(:first-child) { width:21%; text-align:center; }
+  @media (max-width:520px) { :is(#reflection,#image-power) table :is(th,td) { padding:6px 3px; font-size:12px; } }
   .mono td:first-child { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; color:var(--codeink); }
   .small { font-size:12.5px; color:var(--muted); }
 
@@ -366,7 +366,7 @@
   <thead><tr><th>按钮</th><th>作用</th></tr></thead>
   <tbody>
     <tr><td>载入演示场景</td><td>换成标准演示场景（点光源 + 理想透镜 + 平面镜 + 光栅）。会覆盖当前场景，可撤销。</td></tr>
-    <tr><td>双波片反射对比</td><td>打开<a href="#reflection">双波片与正交百叶示例</a>，按零次、一次或多次反射单独查看光路。</td></tr>
+    <tr><td>双波片反射对比</td><td>打开<a href="#reflection">双波片与正交百叶示例</a>，可叠加反射次数与出射方向，再对比<a href="#image-power">偏振片后的光强占比</a>。</td></tr>
     <tr><td>清空 / 复位视图</td><td>清空所有元件（可撤销）/ 把缩放和平移恢复默认。</td></tr>
     <tr><td>保存场景 / 载入场景</td><td>导出 / 导入 JSON（含全部元件、参数、公式、名称、锁定状态，以及全局设置、视图模式与相机）。</td></tr>
     <tr><td>自动保存 / 恢复上次场景</td><td>每次改动（含撤销、重做）后 1 秒把当前场景写进<b>浏览器本地存储</b>，不产生文件。下次打开页面时右侧「场景」里会出现一行「恢复上次场景 / 重新开始」——<b>默认仍停在演示场景，不会自动覆盖</b>，由你决定要不要恢复。点「重新开始」即放弃该存档。存储被禁用或写满时状态栏会写明「自动保存不可用」，此时请用上面的「保存场景 (JSON)」。</td></tr>
@@ -812,7 +812,7 @@
 <div class="card gla" id="reflection" data-k="双波片反射对比 正交百叶 反射次数 筛选 零次 一次 多次 玻璃光路 偏振">
   <div class="h"><span class="nm">双波片反射对比</span><span class="ic">☰</span><span class="cat">示例</span></div>
   <p class="def">点左上方「双波片反射对比」，或<a href="./index.html#reflection" target="_blank" rel="noopener">直接打开原场景</a>。550 nm 的 S 偏振光依次经过快轴 45° 的 1/4 波片、正交百叶、另一片同向的 1/4 波片和透光轴 0° 的线偏振片。进入示例时已开启「现实增强」和「玻璃光路」，玻璃折射率为 1.5。</p>
-  <p>在画布左上角切换「全部、零次、一次、多次」。选中一组后，可以沿完整光路观察入射、反射和检偏后的变化。点右侧反射统计中的一行，还能检查其中一条光的分层记录。</p>
+  <p>在画布左上角第一排切换「全部、零次、一次、多次」，第二排选「全部、主像、鬼像、直通光」。两排条件一起生效。点右侧反射统计中的一行，还能检查其中一条光的分层记录。</p>
   <table>
     <thead><tr><th>单层厚度</th><th>零次</th><th>一次</th><th>多次（≥2）</th></tr></thead>
     <tbody>
@@ -821,9 +821,27 @@
     </tbody>
   </table>
   <p>表格按默认 2D 光扇的 50 条入射光统计。原场景选「零次」时画布只剩元件。保持这个选择，点右侧「对照 0.95 mm」就能看到零次反射光。厚度按钮只改正交百叶的单层厚度。3D 默认还会沿纵深采样，点「对照 2D 光扇」可以复核上表。</p>
-  <p><b>分享分组</b>　选好 3 mm 或 0.95 mm 和反射分组，点「复制示例链接」。对方打开后会看到相同厚度与分组的默认 2D 示例。若浏览器不允许自动复制，可从下方的文本框复制。要保留其他参数的修改，请保存场景 JSON。</p>
-  <p><b>如何计数</b>　把沿途各块百叶各层的反射次数相加。零次指进入百叶后一次也没碰壁，绕开百叶的光只进「全部」。1+1 和 2+0 都是多次，前者沿主像方向出射，后者恢复原方向。要比较主像和鬼像，请看板的「按出射方向分组」。</p>
+  <p><b>分享分组</b>　选好 3 mm 或 0.95 mm、反射次数和出射方向，点「复制示例链接」。对方打开后会看到相同厚度、次数和方向的默认 2D 示例。若浏览器不允许自动复制，可从下方的文本框复制。要保留其他参数的修改，请保存场景 JSON。</p>
+  <p><b>如何计数</b>　把沿途各块百叶各层的反射次数相加。零次指进入百叶后一次也没碰壁，绕开百叶的光只进「全部」。1+1 和 2+0 都是多次，前者沿主像方向出射，后者恢复原方向。板的「按出射方向分组」统计入射条数。要看检偏后的占比，请看「偏振片后光强」。</p>
   <p>筛选只改变画布、光线拾取和导出的 PNG。右侧板统计、探测器读数、人眼和眼位扫描仍使用完整计算。保存的场景保留全部光路的设置。使用 LCD 显示选项时，先选「全部 LCD 光线」可查看全部分组。</p>
+</div>
+
+<div class="card gla" id="image-power" data-k="末片透射光强 主像 鬼像 直通光 成像方向 反射次数 逐层 透过率 偏振片 占比">
+  <div class="h"><span class="nm">主像、鬼像和直通光</span><span class="ic">☰</span><span class="cat">光强对比</span></div>
+  <p class="def">先选反射次数，再选出射方向。例如<a href="./index.html#reflection?show=many&amp;image=ghost" target="_blank" rel="noopener">只看多次反射的鬼像</a>。要恢复所有光线，两排都选「全部」。点右侧光强表中的方向也能筛选，再点一次恢复全部方向。</p>
+  <p><b>原始 3 mm 示例</b>　默认 2D 的 50 条光里有 47 条在百叶内反射了至少两次。下表只列这 47 条，点击方向可打开对应光路。</p>
+  <table>
+    <thead><tr><th>方向</th><th>到片条数</th><th>占多次</th><th>占全部</th></tr></thead>
+    <tbody>
+      <tr><td><a href="./index.html#reflection?show=many&amp;image=main" target="_blank" rel="noopener">主像</a></td><td>19</td><td>50.92%</td><td>43.68%</td></tr>
+      <tr><td><a href="./index.html#reflection?show=many&amp;image=ghost" target="_blank" rel="noopener">鬼像</a></td><td>15</td><td>15.26%</td><td>13.09%</td></tr>
+      <tr><td><a href="./index.html#reflection?show=many&amp;image=straight" target="_blank" rel="noopener">直通光</a></td><td>13</td><td>33.82%</td><td>29.01%</td></tr>
+    </tbody>
+  </table>
+  <p><b>读懂占比</b>　末片后，15 条多次反射鬼像光的相对光强合计约 0.04139。除以多次组片后总光强 0.27128，得到 15.26%。除以所有次数片后总光强 0.31627，得到 13.09%。另外 3 条一次反射鬼像占全部的 14.23%。切换方向只改变显示，高亮行仍与整组比较。百分比单独四舍五入。</p>
+  <p><b>检查每一层</b>　展开「片前后光强与逐层反射」。透过率等于同一行片后光强除以片前光强。两层均奇为主像方向，如 1+1 或 3+1。一奇一偶为鬼像方向，如 2+1。两层均偶恢复原方向，如 0+0、2+0 或 2+2。点层数明细可查看对应样本。方向按最后一块板判定，次数沿途累加。单层百叶只能产生单轴偏折或恢复原方向。</p>
+  <p><b>哪一片参与统计</b>　按穿板后的实际经过顺序找末片。多片时可在下拉框中改选。如果不同支路通向不同末片，请选定其中一片。只统计穿板后到达该片的光，按每次命中的透射功率求和。后续分束不会重复累加，绕板、未到片和 CLC 的反射分支不计。总透射为零时占比显示「—」。</p>
+  <p><b>方向与实际成像</b>　方向筛选默认排除受阻和终止路径。勾选「方向分组含受阻或终止光」可回看。3D 的 LCD 主像还会核对光是否经过对应像点。光强表取片后能量，包含过片后才被挡或被截断的弱光，不随 LCD 引导线抽样改变。要判断具体眼位看到的图像和亮度，请切换到人眼观察。</p>
 </div>
 
 <div class="card gla" data-k="正交百叶 louver MOW 微通道 光波导 平板透镜">

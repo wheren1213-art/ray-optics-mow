@@ -67,6 +67,7 @@
        src/idx 用来校验重算后还是同一条发射光线；场景一改（pushHistory / 撤销）就清空。 */
     raySel: null,
     bounceFilter:'all', // 仅视图，切换时不改场景和撤销栈
+    directionFilter:'all', includeStops:false,
   };
 
   const CATS = [
@@ -2553,7 +2554,7 @@
     if (!lastResult || !lastResult.hits || !lastResult.hits.length) return;
     ctx.fillStyle = T().green;
     let dots=lastResult.hits;
-    if (bounceGroups && state.bounceFilter!=='all') {
+    if (filteringPaths()) {
       // 分束前的同一命中点只标记一次，读数仍取所有入射光。
       dots=new Set();
       lastResult.rays.forEach((r,i)=>{
@@ -2672,90 +2673,161 @@
     return def ? def.label : (raw.type || '元件');
   }
 
-  // 筛选只改变绘制和拾取，不改动原始路径、探测器读数或人眼积分。
-  const bounceKeys=['all','zero','one','many'];
-  let reflectionDemo=false;
-  let bounceGroups=null;
-  function bounceGroup(ray) {
-    let entered=false, count=0;
-    for (const ev of ray.events || []) {
-      if (!ev.louver) continue;
-      entered=true;
-      for (const l of ev.louver.layers) {
-        count+=l.count;
-        if (count>=2) return 'many';
-      }
-    }
-    return !entered ? 'bypass' : count ? 'one' : 'zero';
+  // 筛选只影响绘制和拾取。反射次数与出射方向相交，分母不随方向按钮变化。
+  const bounceKeys = ['all','zero','one','many'];
+  const directions = ['main','ghost','straight'];
+  const bounceNames = { all:'全部', zero:'零次', one:'一次', many:'多次' };
+  const dirNames = { all:'全部方向', main:'主像', ghost:'鬼像', straight:'直通光' };
+  let reflectionDemo = false, bounceGroups = null, powerTarget = null;
+  const bounceGroup = ray => O.louverPath(ray).bounce;
+
+  function filteringPaths() {
+    return !!bounceGroups && (state.bounceFilter !== 'all' || state.directionFilter !== 'all');
   }
 
   function matchesBounces(index) {
-    return !bounceGroups || state.bounceFilter==='all' || bounceGroups.rows[index]===state.bounceFilter;
+    if (!filteringPaths()) return true;
+    const row = bounceGroups.rows[index];
+    return !!row && (state.bounceFilter === 'all' || row.bounce === state.bounceFilter)
+      && (state.directionFilter === 'all' || row.direction === state.directionFilter);
   }
 
-  function setBounceFilter(group) {
-    if (!bounceGroups || !bounceKeys.includes(group)) return;
-    state.bounceFilter=group;
-    state.raySel=null;
+  function setPathFilters(bounce, direction) {
+    if (!bounceGroups || !bounceKeys.includes(bounce) || (direction !== 'all' && !directions.includes(direction))) return;
+    state.bounceFilter = bounce;
+    state.directionFilter = direction;
+    state.raySel = null;
     render({reuseRays:true});
   }
+  const setBounceFilter = group => setPathFilters(group, state.directionFilter);
+  const setDirectionFilter = kind => setPathFilters(state.bounceFilter, kind);
 
   function resetBounceFilter() {
-    state.bounceFilter='all'; reflectionDemo=false; bounceGroups=null;
+    state.bounceFilter = state.directionFilter = 'all';
+    reflectionDemo = false;
+    state.includeStops = false;
+    bounceGroups = powerTarget = null;
+  }
+
+  // 百叶出射方向和最终成像是两个判断。被挡、过弱或追迹终止的路径仍可按次数排查。
+  function stoppedPath(ray) {
+    return !ray.escaped || !(ray.brightness > 0) || ray.depth >= (state.settings.maxDepth ?? 40);
+  }
+
+  function visibleGroups(result, lcdView, includeStops) {
+    // LCD 引导线只画了部分射线，末片功率始终从完整样本统计。
+    const analysis = bounceGroups?.result === result ? bounceGroups.analysis : O.analyzeLouverPaths(result.rays);
+    const counts = {};
+    for (const key of bounceKeys) counts[key] = {all:0, main:0, ghost:0, straight:0, other:0, stopped:0, unfocused:0};
+    let bypass = 0;
+    const rows = analysis.rows.map((row, i) => {
+      const ray = result.rays[i];
+      if (!O.lcdRayVisible(ray, lcdView)) return null;
+      const bucket = counts[row.bounce];
+      let kind = row.direction;
+      if (!bucket) bypass++;
+      else if (kind !== 'other') {
+        if (stoppedPath(ray)) {
+          counts.all.stopped++; bucket.stopped++;
+          if (!includeStops) kind = 'other';
+        } else if (kind === 'main' && ray.lcdPath === 'stray') {
+          // LCD 已做三维像点校验，双奇但后续改向的光不能计作主像。
+          counts.all.unfocused++; bucket.unfocused++;
+          kind = 'other';
+        }
+      }
+      counts.all.all++;
+      counts.all[kind]++;
+      if (bucket) { bucket.all++; bucket[kind]++; }
+      return kind === row.direction ? row : { ...row, direction: kind };
+    });
+    return { result, lcdView, analysis, counts, rows, bypass, includeStops };
+  }
+
+  function probeLouverPath(result, index, isolate = false) {
+    const ray = result.rays[index];
+    if (!ray) return;
+    const row = O.louverPath(ray);
+    const settings = state.settings;
+    if (is3dView() && !O.lcdRayVisible(ray,settings.lcdView)) settings.lcdView='all';
+    if (state.bounceFilter !== 'all') state.bounceFilter = row.bounce;
+    if (isolate || state.directionFilter !== 'all') {
+      if (stoppedPath(ray)) state.includeStops = true;
+      const valid = directions.includes(row.direction) && !(row.direction === 'main' && ray.lcdPath === 'stray');
+      state.directionFilter = valid ? row.direction : 'all';
+    }
+    updateBounceBar(result);
+    setTool('rayProbe');
+    selectRay(index);
   }
 
   function updateBounceBar(result) {
-    const bar=document.getElementById('bounceBar'), plate=document.getElementById('reflectionPlate');
-    const hasBoard=state.objects.some(o=>o.type==='louver'||o.type==='louver1');
-    const imageOnly=is3dView() && result?.lcd && state.settings.lcdView==='image';
-    const enabled=hasBoard && !isEyeView() && !imageOnly &&
+    const bar = document.getElementById('bounceBar'), plate = document.getElementById('reflectionPlate');
+    const power = document.getElementById('analyzerPower');
+    const hasBoard = state.objects.some(o => o.type === 'louver' || o.type === 'louver1');
+    const imageOnly = is3dView() && result?.lcd && state.settings.lcdView === 'image';
+    const enabled = hasBoard && !!result && !isEyeView() && !imageOnly &&
       (is3dView() || ['rays','extended'].includes(state.settings.mode));
     if (!hasBoard) resetBounceFilter();
-    const board=state.objects[1];
-    if (reflectionDemo && state.objects.map(o=>o.type).join(',')!=='angleSource,louver,waveplate,waveplate,polarizer') {
-      reflectionDemo=false;
+    const board = state.objects[1];
+    if (reflectionDemo && state.objects.map(o=>o.type).join(',') !== 'angleSource,louver,waveplate,waveplate,polarizer') {
+      reflectionDemo = false;
     }
-    if (bar) bar.hidden=!enabled;
+    if (bar) bar.hidden = !enabled;
     if (plate) {
-      plate.hidden=!enabled || !reflectionDemo;
-      updateReflectionShare(state.bounceFilter, plate.hidden ? null : board.thickness);
+      plate.hidden = !enabled || !reflectionDemo;
+      updateReflectionShare(state.bounceFilter, plate.hidden ? null : board.thickness, state.directionFilter);
     }
-    if (!enabled) { bounceGroups=null; return; }
-    const lcdView=is3dView() ? state.settings.lcdView : 'all';
-    if (bounceGroups?.result!==result || bounceGroups.lcdView!==lcdView) {
-      const counts={all:0,zero:0,one:0,many:0,bypass:0};
-      const rows=result.rays.map(r=>{
-        if (!O.lcdRayVisible(r,lcdView)) return null;
-        const group=bounceGroup(r);
-        counts.all++; counts[group]++;
-        return group;
-      });
-      bounceGroups={result,lcdView,rows,counts};
+    if (power) {
+      power.hidden = !enabled;
+      if (!enabled) power.lastTrace = null;
     }
+    if (!enabled) { bounceGroups = null; return; }
+    const lcdView = is3dView() ? state.settings.lcdView : 'all';
+    const includeStops = state.includeStops || lcdView === 'blocked';
+    if (bounceGroups?.result !== result || bounceGroups.lcdView !== lcdView || bounceGroups.includeStops !== includeStops) {
+      bounceGroups = visibleGroups(result, lcdView, includeStops);
+    }
+    if (power) updateAnalyzerPower(power);
     if (!bar) return;
-    const {counts}=bounceGroups, active=state.bounceFilter;
-    const label={zero:'零次',one:'一次',many:'多次'};
-    for (const button of bar.querySelectorAll('[data-bounce]')) {
-      const key=button.dataset.bounce;
-      button.setAttribute('aria-pressed',String(active===key));
-      const b=button.querySelector('b');
-      if (b.textContent!==String(counts[key])) b.textContent=counts[key];
+    const {counts, bypass} = bounceGroups;
+    const active = state.bounceFilter, dir = state.directionFilter;
+    const total = counts.all.all, shown = counts[active][dir];
+    for (const button of bar.querySelectorAll('[data-bounce],[data-direction]')) {
+      const key = button.dataset.bounce, kind = button.dataset.direction;
+      const count = key ? counts[key].all : counts[active][kind];
+      button.setAttribute('aria-pressed', String(key ? key === active : kind === dir));
+      const b = button.querySelector('b');
+      if (b.textContent !== String(count)) b.textContent = count;
     }
-    const info=[];
-    bar.dataset.empty=String(!counts[active]);
-    if (!counts.all) info.push(result.lcd && lcdView!=='all' ? '当前 LCD 选项没有光路，请切到全部 LCD 光线。' : '当前没有可显示的光路。');
-    else if (!counts[active]) {
-      info.push('本次采样没有'+label[active]+'反射光。');
-      if (reflectionDemo && active==='zero' && board.thickness===3 && !board.locked)
-        info.push('可点「对照 0.95 mm」查看。');
-    } else if (active!=='all') {
-      info.push('仅显示'+label[active]+'反射'+(active==='many'?'（≥2 次）':'')+' · '+counts[active]+' / '+counts.all+' 条光路');
+    const info = [], bucket = counts[active];
+    const stopLabel = document.getElementById('includeStopsRow');
+    if (stopLabel) {
+      stopLabel.hidden = !bucket.stopped;
+      const cb = document.getElementById('includeStops');
+      cb.checked = includeStops; cb.disabled = lcdView === 'blocked';
+      const name = '方向分组含受阻或终止光（'+bucket.stopped+' 条）';
+      const span = stopLabel.querySelector('span');
+      if (span.textContent !== name) span.textContent = name;
     }
-    if (counts.bypass) info.push(counts.bypass+' 条未进板，仅计入全部');
-    if (result.lcd && lcdView!=='all' && counts.all) info.push('已叠加 LCD 显示条件');
+    bar.dataset.empty = String(!shown);
+    const label = [active === 'all' ? '' : bounceNames[active]+'反射', dir === 'all' ? '' : dirNames[dir]].filter(Boolean).join(' · ');
+    if (!total) info.push(result.lcd && lcdView !== 'all' ? '当前 LCD 选项没有光路，请切到全部 LCD 光线。' : '当前没有可显示的光路。');
+    else if (!shown) {
+      if (!counts[active].all) {
+        info.push('本次采样没有'+bounceNames[active]+'反射光。');
+        if (reflectionDemo && active === 'zero' && board.thickness === 3 && !board.locked)
+          info.push('可点「对照 0.95 mm」查看。');
+      } else info.push('当前分组没有'+dirNames[dir]+'，可切换次数或方向。');
+    } else if (filteringPaths()) info.push('仅显示'+label+' · '+shown+' / '+total+' 条光路');
+    if (bypass && active === 'all') info.push(bypass+' 条未进板，仅计入全部');
+    if (bucket.unfocused) info.push(bucket.unfocused+' 条未到达 LCD 对称点');
+    const unassigned = bucket.other - (active === 'all' ? bypass : 0) - (includeStops ? 0 : bucket.stopped) - bucket.unfocused;
+    if (unassigned > 0) info.push('折返或被困光未归入三个方向');
+    if (result.lcd && lcdView !== 'all' && total) info.push('已叠加 LCD 显示条件');
     if (result.truncated) info.push('已达追迹预算');
-    const note=document.getElementById('bounceNote'), text=info.join('　');
-    if (note.textContent!==text) note.textContent=text;
+    const note = document.getElementById('bounceNote'), text = info.join('　');
+    if (note.textContent !== text) note.textContent = text;
     if (plate && reflectionDemo) {
       for (const b of plate.querySelectorAll('[data-plate]')) {
         b.setAttribute('aria-pressed',String(Number(b.dataset.plate)===board.thickness));
@@ -2769,19 +2841,152 @@
     }
   }
 
-  // 链接仅携带两种示例厚度和当前分组，避免把导入路径或其他搜索参数一起分享。
-  function reflectionRoute(group, thickness) {
+  // 显示相对光强。接近消光时保留小量；无入射或总输出为零时，比例没有定义。
+  function powerNumber(n) {
+    if (!n) return '0';
+    return n < .0001 || n >= 1e4 ? n.toExponential(2) : String(Number(n.toPrecision(4)));
+  }
+  function powerPercent(part, total) {
+    if (!(total > 0)) return '—';
+    const percent = 100 * part / total;
+    return percent > 0 && percent < .005 ? '&lt;0.01%' : percent.toFixed(2) + '%';
+  }
+
+  function powerTable(group, total, active) {
+    const all = active === 'all';
+    const line = (kind, v) => {
+      const tag = kind === 'all' ? 'div' : 'button';
+      const label = kind === 'all' ? '合计' : dirNames[kind];
+      const action = kind === 'all' ? '' : ' type="button" data-power-kind="'+kind+'" title="单独显示'+label+'，再点一次恢复全部方向"';
+      return '<'+tag+action+' class="pa-row" data-hits="'+v.hits+'" data-before="'+v.before+'" data-after="'+v.after+'">'
+        + '<span>'+label+'</span><span>'+v.hits+'</span><span>'+(all ? powerNumber(v.after) : powerPercent(v.after,group.after))
+        + '</span><span>'+powerPercent(v.after,total.after)+'</span></'+tag+'>';
+    };
+    const strips = directions.map(k => '<i data-kind="'+k+'" style="width:'+
+      (group.after > 0 ? 100*group[k].after/group.after : 0)+'%"></i>').join('');
+    return '<div class="pa-track" aria-hidden="true">'+strips+'</div>'
+      + '<div class="pa-row pa-label"><span>方向</span><span>到片</span><span>'+(all?'片后光强':'占'+bounceNames[active])+'</span><span>占全部</span></div>'
+      + directions.map(k => line(k, group[k])).join('') + line('all',group);
+  }
+
+  function powerDetails(group, element) {
+    const row = (label,v) => '<tr><th>'+label+'</th><td>'+powerNumber(v.before)+'</td><td>'+powerNumber(v.after)
+      +'</td><td>'+powerPercent(v.after,v.before)+'</td></tr>';
+    const pairs = [...group.pairs.values()].sort((a,b) => a.count-b.count || parseInt(a.pair,10)-parseInt(b.pair,10));
+    const pairRows = pairs.map(v => '<button type="button" class="pa-row" data-power-ray="'+v.index+
+      '" title="在光线探测器查看一条代表光路"><span>'+v.pair+'</span><span>'+dirNames[v.direction]+'</span><span>'+v.hits+
+      '</span><span>'+powerPercent(v.after,group.after)+'</span></button>').join('');
+    element.innerHTML = '<table><thead><tr><th>方向</th><th>片前</th><th>片后</th><th>透过率</th></tr></thead><tbody>'
+      +directions.map(k => row(dirNames[k],group[k])).join('')+row('合计',group)+'</tbody></table>'
+      +'<p>相对光强按到片光路求和。透过率为片后除以片前。</p>'
+      +'<p>正交百叶两层均奇为主像，一奇一偶为鬼像，两层均偶为直通光（含零次）。点下表任一行探测样本。</p>'
+      +'<div class="pa-row pa-label"><span>层 1+2</span><span>方向</span><span>到片</span><span>组内占比</span></div>'
+      +'<div class="pa-pairs">'+pairRows+'</div>';
+  }
+
+  function updateAnalyzerPower(box) {
+    const {result, analysis, lcdView} = bounceGroups;
+    const list = state.objects.filter(o => O.isAnalyzer(o) && !o.passive);
+    if (!list.includes(powerTarget)) powerTarget = null;
+    const auto = analysis.analyzer, target = powerTarget || auto;
+    const active = state.bounceFilter, dir = state.directionFilter;
+    const doc = id => document.getElementById(id);
+    const stamp = [active, is3dView(), state.settings.emit3d, lcdView, list.indexOf(powerTarget)].join('/');
+    if (box.lastTrace !== result || box.scopeKey !== stamp) {
+      box.lastTrace = result;
+      box.scopeKey = stamp;
+      const scope = is3dView() ? state.settings.emit3d === false ? '3D 中剖面' : '3D 空间' : '2D';
+      doc('powerScope').textContent = scope+' · '+bounceNames[active]+(active==='all'?'次数':'反射');
+      const picker = doc('powerTarget'), body = doc('powerReadings');
+      if (list.length > 1) {
+        const caption = auto ? '自动末片 · '+objLabel(auto) : '请选择统计片';
+        const options = list.map((o,i) => '<option value="'+i+'">'+(i+1)+' · '+escHtml(objLabel(o))+'</option>').join('');
+        const markup = '<select id="powerPlane" aria-label="选择统计偏振片"><option value="-1">'+escHtml(caption)+'</option>'+options+'</select>';
+        if (picker.markup !== markup) { picker.innerHTML = markup; picker.markup = markup; }
+        doc('powerPlane').value = String(list.indexOf(powerTarget));
+      } else {
+        picker.markup = null;
+        picker.textContent = list.length ? '统计片 · '+objLabel(list[0]) : '';
+      }
+      const plane = analysis.planes.get(target), group = plane?.[active];
+      const notes = [];
+      if (!list.length) notes.push('在百叶后放置偏振片即可统计透射光强。');
+      else if (!target && analysis.planes.size) notes.push('存在多条独立光路，请在上方选择统计片。');
+      else if (!plane) notes.push('没有光线穿过百叶后到达'+(target ? '所选偏振片。' : '偏振片。'));
+      else if (!group.hits) notes.push('当前次数组没有光到达统计片。');
+      else if (!group.after) notes.push('本组透射光强为零，组内占比无定义。');
+      if (plane) {
+        const open = body.querySelector('details')?.open;
+        const html = powerTable(group,plane.all,active)
+          + '<p class="pa-caption">'+(active === 'all' ? '按穿板后到达该片的透射光强计算。' :
+              '分母分别为'+bounceNames[active]+'组、全部组的片后光强。')+'</p>'
+          + (group.hits ? '<details><summary>片前后光强与逐层反射</summary><div class="pa-details"></div></details>' : '');
+        if (body.markup !== html || body.plane !== plane) {
+          body.innerHTML = html;
+          body.markup = html;
+          body.plane = plane;
+          const details = body.querySelector('details');
+          if (details) {
+            const fill = () => {
+              const el = details.querySelector('.pa-details');
+              if (details.open && !el.firstChild) powerDetails(group,el);
+            };
+            details.ontoggle = fill;
+            if (open) { details.open = true; fill(); }
+          }
+        }
+      } else { body.textContent = ''; body.markup = body.plane = null; }
+      if (state.objects.some(o => o.type === 'louver1')) notes.push('单层仅分单轴偏折（鬼像方向）和直通，折返与被困光除外。');
+      if (state.objects.filter(o => o.type === 'louver1' || o.type === 'louver').length > 1)
+        notes.push('按末块板分方向，反射次数为各板之和。');
+      if (plane && result.lcd && lcdView !== 'all') notes.push('统计使用完整追迹，不受 LCD 显示选项影响。');
+      if (plane && bounceGroups.counts[active].stopped) notes.push('到片数包含过片后终止的光，透射量取该片出口。');
+      if (result.truncated) notes.push('追迹预算不足，仅统计已完成的路径。');
+      doc('powerNotice').textContent = notes.join(' ');
+    }
+    for (const row of box.querySelectorAll('[data-power-kind]')) {
+      row.setAttribute('aria-pressed', String(row.dataset.powerKind === dir));
+    }
+  }
+
+  function bindAnalyzerPower() {
+    const box = document.getElementById('analyzerPower');
+    if (!box) return;
+    box.onchange = e => {
+      if (e.target.id !== 'powerPlane' || !bounceGroups) return;
+      powerTarget = state.objects.filter(o => O.isAnalyzer(o) && !o.passive)[Number(e.target.value)] || null;
+      updateAnalyzerPower(box);
+    };
+    box.onclick = e => {
+      if (!bounceGroups) return;
+      const b = e.target.closest('[data-power-kind],[data-power-ray]');
+      if (!b) return;
+      const kind = b.dataset.powerKind;
+      if (kind) {
+        setDirectionFilter(state.directionFilter === kind ? 'all' : kind);
+        return;
+      }
+      box.querySelector('details').open = false;
+      probeLouverPath(lastResult, Number(b.dataset.powerRay), true);
+      document.getElementById('rayPanel')?.scrollIntoView({block:'nearest'});
+    };
+  }
+
+  // 旧链接默认显示全部方向。只分享示例参数，不带入本地路径或其他搜索条件。
+  function reflectionRoute(group, thickness, direction = 'all') {
     if (!bounceKeys.includes(group) || (thickness !== 3 && thickness !== .95)) return '';
+    if (direction !== 'all' && !directions.includes(direction)) return '';
     const params = [];
     if (group !== 'all') params.push('show=' + group);
     if (thickness === .95) params.push('thickness=0.95');
+    if (direction !== 'all') params.push('image=' + direction);
     return '#reflection' + (params.length ? '?' + params.join('&') : '');
   }
 
-  function updateReflectionShare(group, thickness) {
+  function updateReflectionShare(group, thickness, direction) {
     const button = document.getElementById('reflectionShare');
     if (!button) return;
-    const route = reflectionRoute(group, thickness);
+    const route = reflectionRoute(group, thickness, direction);
     const hosted = ['http:', 'https:'].includes(window.location.protocol);
     button.hidden = !route || !hosted;
     if (button.dataset.route === route) return;
@@ -2798,8 +3003,8 @@
     const info = document.getElementById('reflectionCopied');
     const field = document.getElementById('reflectionUrl');
     const current = () => reflectionDemo && button.dataset.route === route;
-    const name = {all:'全部', zero:'零次', one:'一次', many:'多次'}[state.bounceFilter];
-    const description = '默认 2D 示例 · ' + state.objects[1].thickness + ' mm · ' + name;
+    const description = '默认 2D 示例 · ' + state.objects[1].thickness + ' mm · '
+      + bounceNames[state.bounceFilter] + ' · ' + dirNames[state.directionFilter];
     try {
       await navigator.clipboard.writeText(url);
       if (!current()) return;
@@ -2816,6 +3021,13 @@
   }
 
   function bindReflectionTools() {
+    bindAnalyzerPower();
+    const stops = document.getElementById('includeStops');
+    if (stops) stops.onchange = () => {
+      state.includeStops = stops.checked;
+      state.raySel = null;
+      render({reuseRays:true});
+    };
     const share = document.getElementById('reflectionShare');
     if (share) share.onclick = copyReflection;
     for (const id of ['reflectionOpen','reflectionDemoBtn']) {
@@ -2824,8 +3036,9 @@
     }
     const bar=document.getElementById('bounceBar');
     if (bar) bar.onclick=e=>{
-      const b=e.target.closest('[data-bounce]');
-      if (b) setBounceFilter(b.dataset.bounce);
+      const b=e.target.closest('[data-bounce],[data-direction]');
+      if (b?.dataset.bounce) setBounceFilter(b.dataset.bounce);
+      if (b?.dataset.direction) setDirectionFilter(b.dataset.direction);
     };
     const plate=document.getElementById('reflectionPlate');
     if (plate) plate.onclick=e=>{
@@ -3017,11 +3230,8 @@
         box.querySelector('.lv-note').textContent=button.title;
         return;
       }
-      // 统计卡片按全板入射事件统计。查看另一组样本时将显示条件同步到该样本。
-      if (is3dView() && !O.lcdRayVisible(result.rays[i],state.settings.lcdView)) state.settings.lcdView='all';
-      if (!matchesBounces(i)) state.bounceFilter=bounceGroup(result.rays[i]);
-      updateBounceBar(result);
-      setTool('rayProbe'); selectRay(i);
+      // 点选按整块板统计的样本时，让次数和方向筛选一并跟上。
+      probeLouverPath(result, i);
       const panel=document.getElementById('right');
       if (panel) panel.scrollTop=0;
     };
@@ -3077,8 +3287,11 @@
     const count = layers.reduce((sum, l) => sum + l.count, 0);
     const perLayer = layers.map(l => '第' + l.index + '层 ' + l.count).join(' → ');
     let html = '<div class="evm"><b>反射 ' + count + ' 次</b>' + (layers.length > 1 ? ' · ' + perLayer : '') + '</div>';
-    const odds=layers.filter(l=>l.count%2).length;
-    if (layers.length===2) html+='<div class="evm">'+['原方向（两层均偶数次）','鬼像方向（一奇一偶）','主像方向（两层均奇数次）'][odds]+'</div>';
+    const kind = O.louverDirection(ev.louver);
+    if (layers.length === 2 && kind !== 'other') {
+      const reason = { straight:'两层均偶数次，原方向', ghost:'一奇一偶', main:'两层均奇数次' };
+      html += '<div class="evm">'+dirNames[kind]+'方向（'+reason[kind]+'）</div>';
+    }
     if (ev.louver.trapped) html+='<div class="evm">到达端面时发生全反射，后续回光未追踪。</div>';
     if (Number.isFinite(ev.louver.angle)) {
       html+='<div class="evm">入射角 '+ev.louver.angle.toFixed(2)+'° · 板内角 '+ev.louver.inside.toFixed(2)+'°</div>'
@@ -3894,7 +4107,7 @@
     syncPivot3();
     V.render({
       ctx, W, H, objects: state.objects, theme: T(), result: res, settings: state.settings,
-      filterRays: !!bounceGroups && state.bounceFilter!=='all',
+      filterRays: filteringPaths(),
       eye: isEyeView() ? state.settings.eye : null,
       eyeGuides: isEyeView() ? eyeUI.result?.guides[eyeUI.result.current] : null,
       preview: PANEL_TYPES.includes(state.pending?.type) ? state.pending.obj : null,
@@ -4171,8 +4384,8 @@
     }
 
     const st = document.getElementById('stat');
-    const pathInfo=bounceGroups && state.bounceFilter!=='all' ?
-      '显示 '+bounceGroups.counts[state.bounceFilter]+' / '+lastResult.rays.length+' 条光路' : '光路 '+lastResult.rays.length;
+    const pathInfo = filteringPaths() ?
+      '显示 '+bounceGroups.counts[state.bounceFilter][state.directionFilter]+' / '+lastResult.rays.length+' 条光路' : '光路 '+lastResult.rays.length;
     if (st) st.textContent = `${pathInfo}  ·  追迹 ${lastResult.rayCount} 段  ·  元件 ${state.objects.length}  ·  ${state.cam.scale.toFixed(2)}×`
       + (autosaveNote ? `  · ${autosaveNote}` : '');
     updateHint();
@@ -5130,7 +5343,7 @@
     if (factor) factor.onchange = () => { s.coneFactor = Number(factor.value); state.raySel = null; render(); scheduleAutosave(); };
     const lcd = document.getElementById('lcdView');
     if (lcd) lcd.onchange = () => {
-      if (lcd.value==='image') state.bounceFilter='all';
+      if (lcd.value==='image') state.bounceFilter=state.directionFilter='all';
       s.lcdView = lcd.value; state.raySel = null; renderRayPanel(); render(); scheduleAutosave();
     };
     const thSel = document.getElementById('themeSel');
@@ -5447,7 +5660,7 @@
   }
 
   // 复现双波片检偏实验。坐标保留原始精度，避免舍入移动微通道入口。
-  function loadReflectionDemo(group='all', thickness=3) {
+  function loadReflectionDemo(group='all', thickness=3, direction='all') {
     const source=TYPES.angleSource.create({x:-571.7142944335938,y:328.3285278320313,
       brightness:1,wavelength:550,polarization:'s',polAngle:0,polHand:'right',rot:142.3,spread:60,spreadH:60});
     const board=TYPES.louver.create({p1:{x:-632.7657745237511,y:-25.95888013190563},
@@ -5469,14 +5682,22 @@
     state.hover=null; state.drag=null; state.box=null; state.box3=null;
     reflectionDemo=true;
     state.bounceFilter=bounceKeys.includes(group)?group:'all';
+    state.directionFilter=directions.includes(direction)?direction:'all';
     state.cam={x:-37.79147825910297,y:-1.067398808663457,scale:.8264462809917357};
-    // 小窗口也要看得到原始光源、检偏片和汇聚位置。只调整初始取景。
-    const rect=canvas.parentElement?.getBoundingClientRect();
-    const w=W || rect?.width, h=H || rect?.height;
-    if (w>0 && h>0) state.cam.scale=Math.min(state.cam.scale, w/1660, h/1000);
     applyTheme('dark',{render:false});
     setTool('select'); select(board);
     pushHistory(); syncGlobals(); setView('2d');
+    // 等移动端的厚度栏和筛选条排版完成。给画布上方两个筛选行和操作提示留出空间，
+    // 仅在取景时移动相机，保持焦点在提示下方，光源在底部状态条上方。
+    const rect = canvas.parentElement?.getBoundingClientRect();
+    const w = rect?.width || W, h = rect?.height || H;
+    if (w > 0 && h > 0) {
+      const focus = 2 * board.p1.y - source.y;
+      const top = Math.min(208, .48 * h), bottom = h - Math.min(76, .19 * h);
+      state.cam.scale = Math.min(state.cam.scale, w/1660, h/1000, (bottom - top) / (source.y - focus));
+      state.cam.y = Math.min(state.cam.y, focus + (h/2 - top) / state.cam.scale);
+      render({reuseRays:true});
+    }
     const right=document.getElementById('right');
     if (right) right.scrollTop=0;
   }
@@ -5485,7 +5706,7 @@
     const [name,query]=window.location?.hash?.split('?') || [];
     if (name!=='#reflection') return false;
     const params=new URLSearchParams(query || '');
-    loadReflectionDemo(params.get('show'), Number(params.get('thickness')));
+    loadReflectionDemo(params.get('show'), Number(params.get('thickness')), params.get('image'));
     return true;
   }
 
@@ -5655,7 +5876,8 @@
       // 绘制形态（测试用：直接调单个元件的绘制分支）
       drawElement, halfPlaneQuad, rayPts, glassFillOf, gratingDash,
       drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo, loadCLCDemo, loadLCDDemo, loadLouverDemo,
-      loadReflectionDemo, setBounceFilter, bounceGroup, matchesBounces, reflectionRoute,
+      loadReflectionDemo, setBounceFilter, setDirectionFilter, bounceGroup, matchesBounces, reflectionRoute,
+      get louverAnalysis() { return bounceGroups?.analysis; },
       get lastResult() { return lastResult; },
       // 3D：视图切换与相机
       setView, is3dView, render3d, syncViewTabs, bindViewTabs,

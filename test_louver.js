@@ -224,3 +224,83 @@ for (const dim3 of [false,true]) for (const sign of [1,-1]) {
   close3(O.segmentStart(r,4),vec(.75,sign*4));
 }
 console.log('PASS both faces, parallel outlet films and stacked plates, near and far apertures');
+
+// 正交百叶必须按两个独立翻转分组。用实际反射后两个方向的符号作独立核对。
+{
+  const lv = (first, second) => ({layers: [{index:1,count:first},{index:2,count:second}]});
+  for (let a=0;a<=12;a++) for (let b=0;b<=12;b++) {
+    let x=1,z=1;
+    for (let i=0;i<a;i++) x=-x;
+    for (let i=0;i<b;i++) z=-z;
+    const expected=x===z ? (x<0?'main':'straight') : 'ghost';
+    const event=lv(a,b);
+    assert.equal(O.louverDirection(event),expected);
+    event.layers.reverse();
+    assert.equal(O.louverDirection(event),expected);
+  }
+  assert.equal(O.louverDirection({layers:[{count:3,section:{back:true}}]}),'other');
+  assert.equal(O.louverDirection({...lv(1,1),trapped:true}),'other');
+  assert.equal(O.louverDirection({layers:[{count:1}]}),'ghost');
+  assert.equal(O.louverDirection({layers:[{count:2}]}),'straight');
+  assert.deepEqual(O.louverPath({events:[]}),{bounce:'bypass',direction:'other',last:-1});
+  const last={type:'polarizer'}, first={type:'circularPolarizer'};
+  const tap=(obj,before,after)=>({obj,brightness:before,afterPower:after});
+  const out=tap(last,4,2), earlier=tap(first,8,4);
+  const paths=[
+    {events:[{louver:lv(1,3)},earlier,out]},
+    {events:[{louver:lv(1,3)},earlier,out,{}]}, // 下游分支，复用同一检偏事件
+    {events:[{louver:lv(1,2)},tap(last,2,.2)]},
+    {events:[{louver:lv(2,0)},tap(last,1,0)]}, // 完全消光仍计入到片条数
+    {events:[{louver:lv(0,0)},tap(last,1,.6)]},
+    {events:[{louver:lv(1,0)},tap(last,4,1.2)]},
+    {events:[tap(last,100,90)]}, // 绕板
+    {events:[tap(last,80,70),{louver:lv(0,1)}]}, // 仅上游经过
+    {events:[{louver:lv(1,1)},tap(first,5,4)]}, // 只到达前一片
+    {events:[{louver:{...lv(1,1),trapped:true}},tap(last,8,8)]}
+  ];
+  const {planes,analyzer}=O.analyzeLouverPaths(paths);
+  assert.equal(analyzer,last);
+  const {all,many,zero,one}=planes.get(last);
+  assert.deepEqual([all.hits,many.hits,one.hits,zero.hits],[5,3,1,1]);
+  near(all.after,4);near(many.after,2.2);near(many.before,7);
+  near(many.main.after/many.after,2/2.2);near(many.ghost.after/all.after,.05);
+  assert.deepEqual(many.straight,{hits:1,before:1,after:0});
+  assert.equal(many.pairs.get('1+3').hits,1);
+  assert.equal(planes.get(first).all.hits,2);
+  assert.equal(O.analyzeLouverPaths([paths[2],paths[8]]).analyzer,null); // 独立末片不混加
+  assert.equal(O.analyzeLouverPaths([{events:[{louver:lv(1,1)}]}]).planes.size,0);
+  assert.equal(O.analyzeLouverPaths([{events:[{louver:lv(1,1)},earlier,tap(first,3,1)]}]).planes.get(first).all.after,1);
+  const multi=O.louverPath({events:[{louver:lv(1,1)},{louver:lv(0,1)}]});
+  assert.deepEqual(multi,{bounce:'many',direction:'ghost',last:1});
+}
+console.log('PASS class parity, reverse traversal, independent analyzer planes and shared hits');
+
+for(const dim3 of [false,true]){
+  const line=(type,y,p={})=>O.TYPES[type].create({p1:{x:-4,y},p2:{x:4,y},...p});
+  const s=O.TYPES.singleRay.create({p1:{x:.5,y:4},p2:{x:.5,y:0},polarization:'s',wavelength:550});
+  const b=line('louver',0), axis=line('polarizer',-1,{axis:90,extinction:0});
+  function meter(...objects) {
+    const r=O.trace({objects:[s,b,...objects],settings:{maxDepth:10,cutoff:1e-4},dim3});
+    const u=O.analyzeLouverPaths(r.rays);
+    return {r,plate:u.analyzer,sum:u.planes.get(u.analyzer)?.all};
+  }
+  const cut=meter(line('polarizer',-1,{axis:0,extinction:1e-7}));
+  assert.equal(cut.r.pruned,1);
+  assert.equal(cut.r.rays[0].brightness,1); // 被截断时末段仍是片前光强
+  near(cut.sum.after,1e-7,1e-14);
+  const dark=meter(line('polarizer',-1,{axis:0,extinction:0}));
+  assert.equal(dark.sum.hits,1);near(dark.sum.after,0);
+  const crossed=line('polarizer',-2,{axis:0,extinction:0});
+  const cascade=meter(crossed,line('polarizer',-1,{axis:45,extinction:0}));
+  assert.equal(cascade.plate,crossed);near(cascade.sum.before,.5);near(cascade.sum.after,.25);
+  const splitter=O.TYPES.beamSplitter.create({p1:{x:0,y:-1},p2:{x:1,y:-2},transRatio:.5});
+  const split=meter(axis,splitter);
+  assert.equal(split.r.rays.length,2);assert.equal(split.sum.hits,1);near(split.sum.after,1);
+  const circ=meter(line('circularPolarizer',-1,{transmission:.6,extinction:0}));
+  near(circ.sum.after,.3);
+  const clc=meter(line('clcPolarizer',-1,{pitch:335}));
+  assert.equal(clc.r.rays.length,2);assert.equal(clc.sum.hits,1);
+  const forward=clc.r.rays.find(r=>r.points.at(-1).y<0);
+  near(clc.sum.after,forward.brightness);assert.ok(clc.sum.after>0 && clc.sum.after<1);
+}
+console.log('PASS forward power at linear, circular and CLC analyzers, full extinction and cutoff in 2D and 3D');
