@@ -119,21 +119,21 @@
   const labelsOf = (opt, metric) => metric === 'pass' ? legend : [
     ['#38394e','无基准'], ['#192335','未测'],
   ];
-  function drawMap(ctx, width, height, stats, opt, chosen, hover) {
+  function drawMap(ctx, width, height, stats, opt, chosen, hover, compact=false) {
     const {nx,ny,metric,plane} = opt, {values,rect} = stats;
     const invert = metric==='ghost' || metric==='stray';
     const limit = metric==='ghost' ? opt.maxGhost : opt.maxStray;
     const max = invert ? Math.min(10000, Math.max(0.1,limit*2))/opt.gain : 100;
     const small=width<640, fs=small?11:12;
     const keys=labelsOf(opt,metric);
-    const foot=metric==='pass'&&small ? 53 : metric==='pass'?31:43;
-    const wide=Math.max(10,width-86), tall=Math.max(10,height-65-foot);
+    const foot=compact ? 0 : metric==='pass'&&small ? 53 : metric==='pass'?31:43;
+    const wide=Math.max(10,width-(compact?58:86)), tall=Math.max(10,height-(compact?60:65)-foot);
     // 保留物理纵横比。在很窄的扫描带上保留可点击的格子，坐标以轴刻度为准。
     const ratio=Math.max(0.65,Math.min(3.8,(opt.width*nx/(nx-1))/(opt.height*ny/(ny-1))));
-    const w=Math.min(wide,tall*ratio), h=Math.min(tall,wide/ratio);
-    const left=55+(wide-w)/2, top=31+(tall-h)/2, cw=w/nx, ch=h/ny;
+    const w=compact?wide:Math.min(wide,tall*ratio), h=compact?tall:Math.min(tall,wide/ratio);
+    const left=(compact?36:55)+(wide-w)/2, top=(compact?28:31)+(tall-h)/2, cw=w/nx, ch=h/ny;
     const x=i=>left+(i+0.5)*cw, y=i=>top+(i+0.5)*ch;
-    ctx.fillStyle='#0b111b'; ctx.fillRect(0,0,width,height);
+    ctx.fillStyle=compact?'#101c2b':'#0b111b'; ctx.fillRect(0,0,width,height);
     ctx.font=fs+font; ctx.textBaseline='middle';
     const text=(s,px,py,align='center',color='#b0c3d9')=>{
       ctx.fillStyle=color; ctx.textAlign=align; ctx.fillText(s,px,py);
@@ -148,7 +148,8 @@
         !a ? legend[5][0] : v==null ? legend[4][0] : shade(invert?1-v/max:v/max);
       const px=left+cw*col, py=top+ch*row;
       ctx.fillStyle=color;
-      ctx.fillRect(px+0.65,py+0.65,Math.max(1,cw-1.3),Math.max(1,ch-1.3));
+      const gap=compact?0.35:0.65;
+      ctx.fillRect(px+gap,py+gap,Math.max(1,cw-gap*2),Math.max(1,ch-gap*2));
       if (metric!=='pass' && a && cw>39 && ch>18 && nx*ny<=375) {
         ctx.font='600 '+fs+font;
         const dark = v!=null && (invert?1-v/max:v/max)>0.43;
@@ -173,7 +174,7 @@
       ctx.setLineDash([]); ctx.lineWidth=3;ctx.strokeStyle='rgba(10,30,44,.6)';
       const outline=()=>{
         ctx.beginPath();
-        if (metric!=='pass') ctx.rect(a-cw/2,b-ch/2,cw*(dx+1),ch*(dy+1));
+        if (!compact && metric!=='pass') ctx.rect(a-cw/2,b-ch/2,cw*(dx+1),ch*(dy+1));
         else if (dx && dy) ctx.rect(a,b,cw*dx,ch*dy);
         else if (dx||dy) {ctx.moveTo(a,b);ctx.lineTo(a+cw*dx,b+ch*dy);}
         else ctx.arc(a,b,3,0,Math.PI*2);
@@ -185,12 +186,19 @@
     function outlineCell(i,hovered) {
       if (i<0) return;
       const px=left+cw*(i%nx), py=top+ch*Math.floor(i/nx);
+      if (compact) {
+        ctx.beginPath();ctx.arc(px+cw/2,py+ch/2,Math.max(3,Math.min(cw,ch)*.37),0,2*Math.PI);
+        ctx.fillStyle=hovered?'white':'#ffdf87';ctx.fill();
+        ctx.lineWidth=2;ctx.strokeStyle='#061323';ctx.stroke();
+        return;
+      }
       ctx.lineWidth=4;ctx.strokeStyle='#0d1723';ctx.strokeRect(px+1,py+1,cw-2,ch-2);
       ctx.lineWidth=2;ctx.strokeStyle=hovered?'#fff':'#ffe5a4';ctx.strokeRect(px+1,py+1,cw-2,ch-2);
     }
     outlineCell(chosen,false);
     if (hover!==chosen) outlineCell(hover,true);
     ctx.restore();
+    if (compact) return {left,top,cw,ch,w,h};
     const rowSize=small?3:6, base=height-foot/2;
     if (metric==='pass') {
       const stride=(width-12)/rowSize;
@@ -305,6 +313,7 @@
     let active=false, cfg, data, key='', message='', problem='', selected=3, chosen=-1, hover=-1;
     let running=false, stop, paintTimer=0, geometry, stats, best, local=false, elapsed=0, startTime=0;
     let group=0, dirty=false, done=0;
+    let loading=null, preset='';
     const fields=['x','y','z','lock','centered',...Object.keys(A.defaults).filter(k=>k!=='metric')];
     const position=e=>({x:e.x,y:e.y,z:e.z});
     function scene() {
@@ -351,6 +360,7 @@
       const next=JSON.stringify([objects,s.scope,s.settings,anchor,params]);
       bindFields(e);
       if (next!==key) {
+        cancelPreset();
         halt();
         dirty=!!done;
         key=next; problem=''; message=''; data=null; stats=null; best=null; done=0; elapsed=0;
@@ -370,6 +380,37 @@
       $('left').scrollTop=$('right').scrollTop=0;
       app.render();
       if (auto) run();
+    }
+    function cancelPreset() {
+      loading?.abort();
+      loading=null;
+      preset='';
+    }
+    // 只响应明确载入的定版方案。位置、光路或采样变化后丢弃旧请求和缓存。
+    function openPreset(kind,index,inspect=false) {
+      const P=global.EyePresets, record=global.READINGS_621?.[kind];
+      cancelPreset();
+      key='';
+      open();
+      if (!data) return;
+      const target=data, request=new AbortController();
+      chosen=index;
+      loading=request;
+      if (inspect) back();
+      else draw();
+      const timer=setTimeout(()=>request.abort(),20000);
+      P.details(kind,record,request.signal).then(cells=>{
+        if (target!==data || request!==loading) return;
+        if (data.positions.length!==cells.length || !!data.opt.bare!==(kind==='polar')) throw new Error('预设参数不符');
+        data.cells=cells;
+        preset=P.names[kind];
+        done=cells.length;
+      }).catch(err=>{
+        if (request===loading) message=(request.signal.aborted?'预存结果加载超时':err.message)+'，可手动开始扫描';
+      }).finally(()=>{
+        clearTimeout(timer);
+        if (request===loading) {loading=null;draw();}
+      });
     }
     function demo(wide=false) {
       app.loadLCDDemo(true, true); // 保留原扫描对照的板厚、玻璃和理想膜设置
@@ -396,6 +437,7 @@
     }
     function run() {
       if (!data || running) return;
+      cancelPreset();
       if (done===data.cells.length) { data.cells.fill(null); done=0; }
       if (!done) elapsed=0;
       running=true; dirty=false; message=''; local=false; startTime=performance.now();
@@ -421,22 +463,23 @@
       pane.dataset.count=String(done);
       $('scBar').firstElementChild.style.width=pctText;
       $('scBar').setAttribute('aria-valuenow',String(Math.round(100*done/total)));
-      $('scStart').disabled=running||!data;
-      $('scStart').textContent=running?'计算中 '+pctText:all?'重新扫描':done?'继续扫描':'开始扫描';
+      $('scStart').disabled=running||!data||!!loading;
+      $('scStart').textContent=loading?'读取扫描详情…':running?'计算中 '+pctText:all?'重新扫描':done?'继续扫描':'开始扫描';
       $('scPause').hidden=!running;
       const denser=refinement();
       $('scRefine').hidden=running || !all || (denser.nx===cfg.nx && denser.ny===cfg.ny);
       $('scRefine').textContent='加密复核 · '+denser.nx+' × '+denser.ny+' · '+quality[denser.quality];
       $('scRefine').title='保持原范围和已有采样位置，尽量将步距减半，最低用标准精度重新计算';
       $('scPng').disabled=$('scCsv').disabled=!done || running;
-      $('scStatus').textContent=message||(problem?'请检查场景':running?
+      $('scStatus').textContent=loading?'正在读取 621 个预存眼位':preset?'已载入 621 点 · '+preset:message||(problem?'请检查场景':running?
         (local?'分批计算':'并行计算')+' · '+done+' / '+total:all?'已完成 '+total+' 点 · '+fmt(elapsed/1000,1)+' s':
         done?'已暂停 · '+done+' / '+total:dirty?'条件已变更，请重新扫描':'等待开始');
       const empty=$('scEmpty');
       empty.hidden=!!done || running;
       if (!empty.hidden) {
-        empty.querySelector('b').textContent=problem?'当前场景不能做整屏扫描':dirty?'扫描条件已变化':'计算整屏可视范围';
-        empty.querySelector('span').textContent=problem||message||'将测量 '+total+' 个眼位。可在右侧调整判定条件，比较两种膜的效果。';
+        empty.querySelector('b').textContent=loading?'正在载入 621 个眼位':problem?'当前场景不能做整屏扫描':dirty?'扫描条件已变化':'计算整屏可视范围';
+        $('scEmptyAction').hidden=!!loading;
+        empty.querySelector('span').textContent=loading?'读取精细扫描结果，无需重新计算。':problem||message||'将测量 '+total+' 个眼位。可在右侧调整判定条件，比较两种膜的效果。';
         $('scEmptyAction').textContent=problem?'载入示例':'开始扫描';
       }
     }
@@ -689,8 +732,8 @@
     $('scCsv').onclick=()=>download(new Blob([A.csv(data,cfg,cfg.centered)],{type:'text/csv;charset=utf-8'}),'ray-optics-scan.csv');
     for (const b of $('scCases').children) b.onclick=()=>choose(Number(b.dataset.scheme));
     for (const b of $('scMetrics').children) b.onclick=()=>update({metric:b.dataset.metric});
-    return { open, hide, demo, sync, savePNG, get active(){return active;}, get busy(){return running;},
+    return { open, openPreset, hide, demo, sync, savePNG, get active(){return active;}, get busy(){return running;},
       get data(){return data;}, get stats(){return stats;}, get chosen(){return chosen;} };
   }
-  global.EyeScanUI={install};
+  global.EyeScanUI={install,drawMap,legend,ramp};
 })(window);

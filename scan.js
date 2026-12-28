@@ -257,17 +257,23 @@
       else if (ratio>0 && ratio+1e-8>=opt.minTile) ok++;
       if (map) map.push(!open?-2:ratio===null?-1:ratio);
     }
+    return grade({main,ghost,straight,stray,ok,missing,clipped,map,
+      uncertain: missing>0 || hits[0]<32 || (hits[1]>0 && hits[1]<32)}, opt);
+  }
+
+  // 分区判断完成后，实时扫描与定版对照使用完全相同的判据。
+  function grade(value, opt) {
+    const {main,ghost,stray,ok,missing,clipped}=value;
     const coverage=100*ok/TILES;
     const fail=[];
     if (main===null) fail.push('基准主像不足');
     else {
-      if (!(e[k]>0) || main+1e-8<opt.minMain) fail.push('主像偏低');
+      if (!(main>0) || main+1e-8<opt.minMain) fail.push('主像偏低');
       if (coverage+1e-8<opt.minCover) fail.push(clipped?'屏幕裁切':missing?'屏区缺样':'局部过暗');
       if (ghost!==null && ghost>opt.maxGhost+1e-8) fail.push('鬼像超限');
       if (stray!==null && stray>opt.maxStray+1e-8) fail.push('杂光超限');
     }
-    return { main,ghost,straight,stray,coverage,ok,missing,clipped,map,fail,pass:!fail.length,
-      uncertain: missing>0 || hits[0]<32 || (hits[1]>0 && hits[1]<32) };
+    return {...value,coverage,fail,pass:!fail.length};
   }
 
   // 最大连续矩形只按已通过的实测网格点计算，边界取首末样点，绝不跨越失败或未扫描的格。
@@ -296,10 +302,13 @@
   }
 
   function summary(data, id, opt, centered=true) {
-    const mask = new Uint8Array(data.positions.length);
+    return summarize(data.positions.map(({i})=>assess(data.cells[i],id,opt)),id,opt,centered);
+  }
+
+  function summarize(values,id,opt,centered=true) {
+    const mask = new Uint8Array(values.length);
     let count=0, complete=0, minMain=Infinity, maxStray=0, uncertain=0;
-    const values=data.positions.map(({i})=>{
-      const a=assess(data.cells[i],id,opt);
+    values.forEach((a,i)=>{
       if (a) {
         complete++;
         if (a.pass) {
@@ -307,7 +316,6 @@
           minMain=Math.min(minMain,a.main);maxStray=Math.max(maxStray,a.stray??0);
         }
       }
-      return a;
     });
     const rect=rectangle(mask,opt,centered);
     // 单独汇总连续框内的最差值。离散的合格点不参与此项统计。
@@ -368,6 +376,6 @@
     return '\ufeff'+lines.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
   }
 
-  return { settings,validate,plan,grid,evaluator,measure,assess,summary,ranked,rectangle,variants,csv,
+  return { settings,validate,plan,grid,evaluator,measure,assess,grade,summary,summarize,ranked,rectangle,variants,csv,
     defaults,metrics,planes,controlParams,windowParams,samples,COLS,ROWS,TILES,NODES };
 });

@@ -201,12 +201,17 @@
   </style>
   <link rel="stylesheet" href="eye.css">
   <link rel="stylesheet" href="scan.css">
+  <link rel="stylesheet" href="compare/compare.css">
 </head>
 
 <body>
   <div id="app">
     <!-- 工具栏 -->
     <div id="left">
+      <button id="compareOpen" type="button" hidden title="并排查看两套优化方案的 621 个眼位">
+        <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M1 1h6v6H1zM9 9h6v6H9z"/><path fill="currentColor" opacity=".5" d="M9 1h6v6H9zM1 9h6v6H1z"/></svg>
+        621 眼位对比
+      </button>
       <section id="eyeOpt"></section>
       <section id="scanOpt"></section>
       <h3>工具</h3>
@@ -340,6 +345,7 @@
       <button class="btn" id="lcdDemoBtn">LCD 整屏悬浮成像示例</button>
         <button class="btn" id="openEyeDemoBtn">人眼观察与双膜对照示例</button>
         <button class="btn" id="scanDemoBtn">眼位扫描与可视范围示例</button>
+      <button class="btn" id="compareScene" hidden>两套优化方案 · 621 眼位对比</button>
       <button class="btn" id="circDemoBtn">圆偏振示例（λ/4 + 圆检偏）</button>
       <button class="btn" id="clcDemoBtn">CLC 反射示例</button>
       <a class="btn" id="manualBtn" href="使用说明.html" target="_blank" rel="noopener"
@@ -408,10 +414,14 @@
   <script src="optics.js"></script>
   <script src="view3d.js"></script>
   <script src="eye.js"></script>
-  <script src="scan.js"></script>
-  <script src="scan-ui.js"></script>
+  <script src="scan.js?v=621"></script>
+  <script src="scan-ui.js?v=621"></script>
   <script src="eye-ui.js"></script>
-  <script src="app.js"></script>
+  <dialog id="compareDialog" aria-labelledby="compareTitle"></dialog>
+  <script src="compare/presets.js"></script>
+  <script src="compare/readings.js"></script>
+  <script src="compare/compare.js"></script>
+  <script src="app.js?v=621"></script>
 </body>
 
 </html>

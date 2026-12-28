@@ -5090,6 +5090,24 @@
     if (right) right.scrollTop = 0;
   }
 
+  // 预设载入前保持当前场景不动。使用所选眼位看图，扫描中心仍是原始中心眼位。
+  function loadComparisonScene(kind, {point, minMain, metric, inspect}) {
+    const P=window.EyePresets;
+    const preset=P.scene(kind,window.EyeUI.testChart()), e=preset.settings.eye;
+    Object.assign(e.scan,{minMain,metric});
+    const position=window.EyeScan.grid(preset.objects,e,e.scan)[point];
+    Object.assign(e,position.eye);
+    eyeUI.hide();
+    state.objects=preset.objects;
+    state.cam=preset.cam;
+    Object.assign(state.settings,preset.settings);
+    state.drag=null; state.box=null; state.box3=null;
+    restoreView();
+    setTool('select'); setSelection([]);
+    pushHistory(); syncGlobals(); renderProps(); render();
+    eyeUI.scan.openPreset(kind,point,inspect);
+  }
+
   function loadDemo() {
     state.objects = [
       TYPES.pointSource.create({ x: -260, y: 0, brightness: 1, wavelength: 550 }),
@@ -5205,7 +5223,9 @@
   applyTheme(state.settings.theme || 'dark', { render: false });   // 同步面板 CSS 变量
   syncGlobals();
   setTool('select');
-  if (window.location?.hash === '#scan-wide' && eyeUI?.scan) eyeUI.scan.demo(true);
+  const comparison=eyeUI?.scan && window.EyeComparison?.install(loadComparisonScene);
+  if (comparison?.start()) { /* 已直接进入指定的 621 点场景 */ }
+  else if (window.location?.hash === '#scan-wide' && eyeUI?.scan) eyeUI.scan.demo(true);
   else if (window.location?.hash === '#scan' && eyeUI?.scan) eyeUI.scan.demo();
   else if (window.location?.hash === '#eye' && eyeUI) loadLCDDemo(true);
   else if (window.location?.hash === '#polar' && eyeUI) loadLCDDemo(true,false,true);
@@ -5222,4 +5242,5 @@
     new ResizeObserver(() => resize()).observe(canvas.parentElement);
   }
   resize();
+  comparison?.showInitial();
 })();
