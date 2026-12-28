@@ -3153,6 +3153,11 @@ function panelButton(text) {
 {
   app.loadReflectionDemo();
   const [source, board, q1, q2, analyzer] = st.objects;
+  check('反射对比 | 分享链接只带示例厚度与当前组', app.reflectionRoute('all', 3) === '#reflection' &&
+    app.reflectionRoute('one', 3) === '#reflection?show=one' &&
+    app.reflectionRoute('zero', .95) === '#reflection?show=zero&thickness=0.95' &&
+    app.reflectionRoute('all', .95) === '#reflection?thickness=0.95' &&
+    !app.reflectionRoute('all', 1.25) && !app.reflectionRoute('other', 3));
   const original = app.lastResult, saved = app.serialize(), cursor = app.history.idx;
   const visible = () => app.lastResult.rays.filter((r, i) => app.matchesBounces(i));
   const bounces = r => r.events.flatMap(e => e.louver?.layers || []).reduce((n, l) => n + l.count, 0);

@@ -2716,7 +2716,10 @@
       reflectionDemo=false;
     }
     if (bar) bar.hidden=!enabled;
-    if (plate) plate.hidden=!enabled || !reflectionDemo;
+    if (plate) {
+      plate.hidden=!enabled || !reflectionDemo;
+      updateReflectionShare(state.bounceFilter, plate.hidden ? null : board.thickness);
+    }
     if (!enabled) { bounceGroups=null; return; }
     const lcdView=is3dView() ? state.settings.lcdView : 'all';
     if (bounceGroups?.result!==result || bounceGroups.lcdView!==lcdView) {
@@ -2766,7 +2769,55 @@
     }
   }
 
+  // 链接仅携带两种示例厚度和当前分组，避免把导入路径或其他搜索参数一起分享。
+  function reflectionRoute(group, thickness) {
+    if (!bounceKeys.includes(group) || (thickness !== 3 && thickness !== .95)) return '';
+    const params = [];
+    if (group !== 'all') params.push('show=' + group);
+    if (thickness === .95) params.push('thickness=0.95');
+    return '#reflection' + (params.length ? '?' + params.join('&') : '');
+  }
+
+  function updateReflectionShare(group, thickness) {
+    const button = document.getElementById('reflectionShare');
+    if (!button) return;
+    const route = reflectionRoute(group, thickness);
+    const hosted = ['http:', 'https:'].includes(window.location.protocol);
+    button.hidden = !route || !hosted;
+    if (button.dataset.route === route) return;
+    button.dataset.route = route;
+    document.getElementById('reflectionCopied').textContent = '';
+    document.getElementById('reflectionUrl').hidden = true;
+  }
+
+  async function copyReflection() {
+    const button = document.getElementById('reflectionShare');
+    const route = button.dataset.route;
+    if (button.hidden || !route) return;
+    const url = new URL(route, window.location.origin + window.location.pathname).href;
+    const info = document.getElementById('reflectionCopied');
+    const field = document.getElementById('reflectionUrl');
+    const current = () => reflectionDemo && button.dataset.route === route;
+    const name = {all:'全部', zero:'零次', one:'一次', many:'多次'}[state.bounceFilter];
+    const description = '默认 2D 示例 · ' + state.objects[1].thickness + ' mm · ' + name;
+    try {
+      await navigator.clipboard.writeText(url);
+      if (!current()) return;
+      field.hidden = true;
+      info.textContent = '已复制 · ' + description;
+    } catch {
+      if (!current()) return;
+      info.textContent = '请手动复制 · ' + description;
+      field.value = url;
+      field.hidden = false;
+      field.focus();
+      field.select();
+    }
+  }
+
   function bindReflectionTools() {
+    const share = document.getElementById('reflectionShare');
+    if (share) share.onclick = copyReflection;
     for (const id of ['reflectionOpen','reflectionDemoBtn']) {
       const b=document.getElementById(id);
       if (b) b.onclick=()=>loadReflectionDemo();
@@ -5604,7 +5655,7 @@
       // 绘制形态（测试用：直接调单个元件的绘制分支）
       drawElement, halfPlaneQuad, rayPts, glassFillOf, gratingDash,
       drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo, loadCLCDemo, loadLCDDemo, loadLouverDemo,
-      loadReflectionDemo, setBounceFilter, bounceGroup, matchesBounces,
+      loadReflectionDemo, setBounceFilter, bounceGroup, matchesBounces, reflectionRoute,
       get lastResult() { return lastResult; },
       // 3D：视图切换与相机
       setView, is3dView, render3d, syncViewTabs, bindViewTabs,

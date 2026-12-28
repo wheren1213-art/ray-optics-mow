@@ -97,6 +97,11 @@
     #bounceBar[data-empty=true] #bounceNote { color:var(--warn); }
     #reflectionPlate { padding:10px; margin:8px 0; background:var(--input); }
     #reflectionPlate strong { color:var(--ink); }
+    .reflection-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px; }
+    #reflectionPlate #reflectionShare { padding:5px 7px; color:var(--accent); border-color:var(--line); background:var(--panel); }
+    #reflectionCopied:not(:empty) { display:block; margin-top:5px; color:var(--teal,var(--accent)); line-height:1.5; }
+    #reflectionUrl { box-sizing:border-box; width:100%; margin-top:4px; }
+    #reflectionUrl[hidden], #reflectionShare[hidden] { display:none; }
     #reflectionStatus { display:block; font-size:11px; color:var(--cat); line-height:1.6; margin-top:6px; }
     .plate-actions { display:flex; background:var(--chip); border-radius:6px; margin-top:8px; gap:3px; padding:3px; }
     .plate-actions button { flex:1; }
@@ -344,12 +349,17 @@
       <section id="scanMeter"></section>
       <section id="eyeMeter"></section>
       <section id="reflectionPlate" hidden>
-        <strong>双波片检偏 · 正交百叶</strong>
+        <div class="reflection-heading">
+          <strong>双波片检偏 · 正交百叶</strong>
+          <button id="reflectionShare" type="button" hidden title="复制默认 2D 示例的链接，保留所选单层厚度和反射分组。自定义修改请另存 JSON。">复制示例链接</button>
+        </div>
         <div class="plate-actions" role="group" aria-label="仅切换百叶单层厚度">
           <button type="button" data-plate="3" title="单层厚度恢复为原场景的 3 mm">原始 3 mm</button>
           <button type="button" data-plate="0.95" title="仅将单层厚度改成 0.95 mm，便于比较零次反射">对照 0.95 mm</button>
         </div>
         <span id="reflectionStatus"></span>
+        <span id="reflectionCopied" role="status" aria-live="polite"></span>
+        <input id="reflectionUrl" type="text" readonly hidden aria-label="可手动复制的示例链接">
       </section>
       <h3>属性</h3>
       <div id="props"></div>
@@ -512,7 +522,7 @@
   <script src="compare/presets.js"></script>
   <script src="compare/readings.js?v=channels1"></script>
   <script src="compare/compare.js"></script>
-  <script src="app.js?v=reflection1"></script>
+  <script src="app.js?v=reflection2"></script>
 </body>
 
 </html>
