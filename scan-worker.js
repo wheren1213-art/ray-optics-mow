@@ -1,6 +1,6 @@
 /* 每个后台线程只保留一个场景，逐眼位返回统计量，不传输图像。 */
 'use strict';
-if (!self.EyeScan) importScripts('optics.js', 'eye.js', 'scan.js');
+if (!self.EyeScan) importScripts('optics.js?v=channels2', 'eye.js?v=channels1', 'scan.js?v=621');
 let plan, begin;
 self.onmessage = function ({ data }) {
   try {

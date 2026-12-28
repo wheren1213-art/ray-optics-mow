@@ -282,7 +282,7 @@
         const n=Math.min(left,6,Math.max(1,(navigator.hardwareConcurrency||4)-1));
         const raw=JSON.parse(JSON.stringify({objects:scene.objects,settings:scene.settings,scope:scene.scope}));
         for (let i=0;i<n;i++) {
-          const w=new Worker(url||'scan-worker.js');
+          const w=new Worker(url||'scan-worker.js?v=channels1');
           workers.push(w);
           w.onerror=event=>{ event.preventDefault(); fallback(); };
           w.onmessage=({data:m})=>{

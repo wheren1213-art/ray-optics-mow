@@ -135,6 +135,7 @@
     const p = panel(o);
     p.front = mul(p.n, o.flip ? -1 : 1);
     p.axis = O.lcdPolarizationAxis(o, p);
+    p.profile = O.lcdProfile(o);
     p.wave = O.defaultWavelengthOf(settings, o) ?? 550;
     p.su = Math.tan(clamp(o.spread, 0, 179.8) * RAD / 2);
     p.sv = Math.tan(clamp(o.spreadH, 0, 179.8) * RAD / 2);
@@ -270,6 +271,7 @@
     }
     const kind = mask === 3 ? CLASS.main : mask === 1 || mask === 2 ? CLASS.ghost :
       mask === 0 || !env.hasBoard ? CLASS.straight : CLASS.bypass;
+    if (src.profile) weight *= O.lcdGain(src.profile,dot(d,src.u),dot(d,src.v));
     addSample(index, kind, color, weight * ray.brightness * src.o.brightness, filters, P, origin, iris);
   }
 
@@ -402,7 +404,7 @@
     for (const r of result.rays) {
       if (env.sampled.has(env.scene.objects[r.src])) continue;
       for (let i = 0; i + 1 < r.points.length; i++) {
-        const a = r.points[i], b = r.points[i + 1];
+        const a = O.segmentStart(r,i), b = r.points[i + 1];
         const hit = pupilHit(f, a, b);
         if (!hit) continue;
         const x = Math.floor(width / 2 + hit.u * scale), y = Math.floor(height / 2 + hit.v * scale);

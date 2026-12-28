@@ -83,14 +83,16 @@ check('玻璃改变内部折射角，铝壁计数与 Snell 定律及单次反射
     assert.ok(r.brightness<.95 && r.brightness>0);
   }
 });
-check('两层间横移按实际入射侧交换，旧文件保留原计数',()=>{
+check('两层间横移按实际入射侧交换，与玻璃和偏振开关独立',()=>{
   const b=make('louver',{p1:{x:-4,y:0},p2:{x:4,y:0},azimuth:0,spacing:1,thickness:1,glassPath:true,wallMedium:1});
   const P={x:.5,y:0,z:.5};
   for (const y of [-1,1]) {
     const d=norm({x:.35,y,z:.35});
     const count=real=>O.louverCounts(b,P,d,Math.abs(d.y),x,z,real);
-    assert.deepEqual(count(false),{k1:0,k2:0});
-    assert.deepEqual(count(true),y<0?{k1:0,k2:1}:{k1:1,k2:0});
+    const expected=y<0?{k1:0,k2:1}:{k1:1,k2:0};
+    assert.deepEqual(count(false),expected);
+    assert.deepEqual(count(true),expected);
+    assert.deepEqual(O.louverCounts({...b,glassPath:false},P,d,Math.abs(d.y),x,z,true),expected);
   }
 });
 
@@ -177,5 +179,50 @@ check('人眼和扫描使用相同裸板基准，切换基准不改实际通量'
   assert.ok(values[0].main>90 && values[0].main<98 && values[0].ghost<1.5);
   near(values[1].main,100);
   assert.ok(values[1].ghost>values[0].ghost*2);
+});
+check('LCD 角度亮度独立于几何投影，两个拟合主截面的 90% 全宽与论文相符',()=>{
+  for(const [angleModel,h,v] of [['cg247x',28.6,32.6],['u2415b',31.2,31]]){
+    const profile=O.lcdProfile({angleModel});
+    near(O.lcdGain(profile,0,0),1);
+    near(O.lcdGain(profile,0,Math.sin(h/2*rad)),.9,.001);
+    near(O.lcdGain(profile,Math.sin(v/2*rad),0),.9,.001);
+  }
+  const p=O.lcdProfile({angleModel:'custom',at45U:50,at45V:25});
+  near(O.lcdGain(p,Math.SQRT1_2,0),.5); near(O.lcdGain(p,0,-Math.SQRT1_2),.25);
+  near(O.lcdGain(p,.5,.5),Math.sqrt(.5*.25));
+  near(O.lcdGain(O.lcdProfile({}),.5,.5),1);
+});
+check('LCD 2D 和 3D 只按发光方向改变亮度，波长、方向、Stokes 归一态不变',()=>{
+  const src=demo().objects[0], profile=O.lcdProfile({angleModel:'cg247x'});
+  for (const dim3 of [false,true]){
+    const frame=O.panelFrame(src,dim3);
+    const emit=m=>dim3?O.emit3(m,s.settings):m.emit(s.settings);
+    const a=emit(src),b=emit({...src,angleModel:'cg247x'});
+    assert.equal(a.length,b.length);
+    for(let j=0;j<a.length;j++){
+      const d=a[j].dir, ratio=O.lcdGain(profile,dot(d,frame.u),dot(d,frame.v));
+      near(dist(d,b[j].dir),0);
+      near(b[j].brightness/a[j].brightness,ratio);
+      assert.equal(a[j].wavelength,b[j].wavelength);
+      a[j].S.forEach((value,k)=>near(value*ratio,b[j].S[k]));
+    }
+  }
+});
+check('LCD 角度曲线在同一眼位影响人眼和扫描，两支独立积分的相对结果一致',()=>{
+  const t=E.referenceScene(demo(),true);
+  const ce=E.orbit(eye,target,20);
+  const read=model=>{
+    Object.assign(t.objects[0],{angleModel:model,at45U:32,at45V:18});
+    const panel=E.render(t,ce,{width:160,height:100,samples:6}).totals[0];
+    const p=A.plan(t,ce,{nx:3,ny:3,quality:'normal',pattern:'white',explore:false});
+    const job=A.evaluator(t,p)(p.positions[4]);job.step();
+    return {panel,scan:job.result.energy};
+  };
+  const base=read('uniform'), adjusted=read('custom');
+  for(const k of [0,1]) {
+    const img=adjusted.panel[k]/base.panel[k], scan=adjusted.scan[k]/base.scan[k];
+    assert.ok(img>0 && img<.99 && scan>0 && scan<.99);
+    near(img,scan,.04);
+  }
 });
 console.log(tests+' angle and polarization tests passed.');

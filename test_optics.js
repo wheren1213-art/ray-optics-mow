@@ -1341,8 +1341,8 @@ const dist = O.vec.dist;
   check('百叶方位: 任何方位角下出射都是单位向量（两族正交 → 翻分量不改模长）', lenOk, bad);
 
   // 0° 与 90° 只是两族互换 → 面内光线的面外分量必须严格为 0
-  const flatAt = (az, d) => {
-    const r = shoot(O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, azimuth: az }), d);
+  const flatAt = (az, d, shift2 = 0) => {
+    const r = shoot(O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, azimuth: az, shift2 }), d);
     return Math.abs(r.dir.z || 0);
   };
   check('百叶方位: 0° / 90° 时面内光线不跑到面外（两族各占一个方向）',
@@ -1350,10 +1350,13 @@ const dist = O.vec.dist;
     '0° max ' + Math.max(...ANG.map((d) => flatAt(0, d))).toExponential(1)
       + ' · 90° max ' + Math.max(...ANG.map((d) => flatAt(90, d))).toExponential(1));
 
-  // 45° 时两族都斜跨板面 → 面内光撞壁后一定带出面外分量（2D 里只剩投影）
+  // ψ=45° 时，两层同奇偶留在面内。不同奇偶时全部切向分量翻到 z。
+  // 默认排条下 20°、30°、60° 各层计数分别为 3/3、4/4、12/12；
+  // 第二层偏移半格时 20° 的路径变为 3/2。
   const z45 = [20, 30, 60].map((d) => flatAt(45, d));
-  check('百叶方位: 45° 时面内光线被弹到面外（2D 只是投影，精确方向看 3D）',
-    z45.some((v) => v > 0.2), z45.map((v) => v.toFixed(3)).join(' / '));
+  check('百叶方位: 45° 取决于每层的反射奇偶，不能只看入射角',
+    z45.every(v => v < 1e-12) && approx(flatAt(45,20,.5), Math.sin(20*Math.PI/180), 1e-12),
+    z45.map((v) => v.toFixed(3)).join(' / '));
 
   // 直穿窗随方位角变：ψ=0 时 5.7°，ψ=45° 时走方口对角线 → 放宽到 8.05°
   const wide = O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, azimuth: 45 });
@@ -1366,7 +1369,7 @@ const dist = O.vec.dist;
   check('百叶方位: 超过直穿窗后 45° 撞得更多、比 0° 更暗（两族同时在挡）',
     b20w < b20n, b20n.toFixed(4) + ' vs ' + b20w.toFixed(4));
 
-  // 3D：方位角把两族一起转 —— 面内 30° 的光在 45° 方位下出射会带出 z 分量
+  // 3D 同样核对 3/2 反射的出射向量。
   const probe3 = (o, ty, tz) => {
     O.syncDerivedGeometry([o]);
     const px = O.proxy3(o);
@@ -1380,9 +1383,9 @@ const dist = O.vec.dist;
   };
   const t20 = Math.tan(20 * Math.PI / 180);
   const q0 = probe3(O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, azimuth: 0 }), t20, 0);
-  const q45 = probe3(O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, azimuth: 45 }), t20, 0);
+  const q45 = probe3(O.TYPES.louver.create({ p1: { x: 0, y: -100 }, p2: { x: 0, y: 100 }, azimuth: 45, shift2: .5 }), t20, 0);
   check('百叶 3D: 方位 45° 时面内入射在 3D 里也带出面外分量（0° 时不会）',
-    Math.abs(q0.z) < 1e-12 && Math.abs(q45.z) > 0.1,
+    Math.abs(q0.z) < 1e-12 && approx(q45.z, -Math.sin(20*Math.PI/180), 1e-12),
     'az0 z=' + q0.z.toFixed(6) + ' · az45 z=' + q45.z.toFixed(6));
 }
 
@@ -1431,13 +1434,15 @@ const dist = O.vec.dist;
     r20.deg.toFixed(4) + '°，b=' + r20.b.toFixed(4));
 
   // 撞一次偏 2β：倾角 10° → 0° 出射变 20°；倾角 20° → 0° 出射变 40°
-  const r10_0 = shoot(P({ blade: 10 }), 0), r20_0 = shoot(b20, 0);
+  // 入口明确设在一格正中央。t=1，三种倾角均恰好反射一次。
+  const once = blade => P({ blade, thickness: 1, p1: { x:0, y:-.15/cos(blade) } });
+  const r10_0 = shoot(once(10), 0), r20_0 = shoot(once(20), 0);
   check('单层百叶: 倾角把透光窗整体偏开（撞一次偏 2β）',
     approx(r10_0.deg, 20, 1e-6) && approx(r20_0.deg, 40, 1e-6),
     r10_0.deg.toFixed(3) + '° / ' + r20_0.deg.toFixed(3) + '°');
 
   // 倾角取反 → 偏窗方向也取反（左右对称）
-  const neg = shoot(P({ blade: -20 }), 0);
+  const neg = shoot(once(-20), 0);
   check('单层百叶: 倾角取反时偏窗左右对称',
     approx(neg.deg, -r20_0.deg, 1e-6), neg.deg.toFixed(3) + '°');
 
@@ -1456,9 +1461,10 @@ const dist = O.vec.dist;
   }
   check('单层百叶: 方位90 时侧视完全不受影响（叶片沿纵深，2D 看不见）', clear, info);
 
-  // 掠射：撞几百次，ρ^400 已经不可见 —— 直接按吸收处理，不再吐出一条 1e-8 的线
-  check('单层百叶: 掠射 89° 撞到次数上限按吸收处理（亮度早已衰到 0）',
-    shoot(def, 89) === null, String(shoot(def, 89)));
+  // 入口距 p1 = 100，展开路径横移 3*tan(89°)，直壁中应有 573 次反射。
+  const grazing = shoot(def, 89);
+  check('单层百叶: 掠射按完整次数衰减，显示截断留给 trace',
+    grazing && approx(grazing.deg, -89, 1e-8) && approx(grazing.b / .96**573, 1, 1e-9), String(grazing?.b));
 
   // ---- 3D：方位角只在面外起作用 ----
   O.syncDerivedGeometry([az90]);
@@ -2306,7 +2312,10 @@ const dist = O.vec.dist;
     check('单层百叶: 方位角 45° 的弹跳光一律变 S（不再随入射角变出杂色）', diagOK, det.join(' '));
 
     // (d) 颜色必须与实际透过率一致：蓝 ⇔ 被 0° 检偏挡住、被 90° 放行
-    const blue = shot(45, 10, null), p0 = shot(45, 10, 0), p90 = shot(45, 10, 90);
+    // 按 p1 排条，此处 10° 跨 2 格，20° 跨 3 格，两种检偏结果都验。
+    const red = shot(45, 10, null), r0 = shot(45, 10, 0), r90 = shot(45, 10, 90);
+    check('单层百叶: 偶次反射仍是 P，0° 检偏通过', red.fS < 1e-8 && r0.esc && !r90.esc);
+    const blue = shot(45, 20, null), p0 = shot(45, 20, 0), p90 = shot(45, 20, 90);
     check('单层百叶: 颜色与检偏结果一致（蓝 ⇔ 只透 90°）',
       !!blue && blue.fS > 0.999 && p0 && !p0.esc && p90 && p90.esc,
       `fS=${blue ? blue.fS.toFixed(2) : 'x'} 过0°=${p0 ? (p0.esc ? '通过' : '挡住') : 'x'} 过90°=${p90 ? (p90.esc ? '通过' : '挡住') : 'x'}`);
@@ -2487,7 +2496,7 @@ const dist = O.vec.dist;
     check(type + '：超过 400 次仍按实际次数复乘', dim?.louver.layers[0].count === 1024
       && dim.brightness >= 0 && dim.brightness < 1e-13);
   }
-  // 斜壁有可能从前表面折返。增强模式合并往返后，出口与计数仍应和逐段求交一致。
+  // 斜壁有可能从前表面折返。不折射时两种偏振模式应得到同一条几何光路。
   let slabOK = true;
   for (const blade of [-48, -11, 0, 27, 65]) for (const azimuth of [0, 17, 45]) {
     const plate = make('louver1', { ...horizontal, blade, azimuth, thickness: 19.31 });
@@ -2496,12 +2505,11 @@ const dist = O.vec.dist;
       const e3 = { x: 0, y: 0, z: 1 };
       const ref = O.louver1Interact(src, hit, plate, e3, off)[0];
       const out = O.louver1Interact(src, hit, plate, e3, on)[0];
-      slabOK &&= !!out && (!ref ? out.louver.layers[0].count > 400 :
-        out.louver.layers[0].count === ref.louver.layers[0].count
-        && dist(out.origin, ref.origin) < 1e-8 && dist(out.dir, ref.dir) < 1e-8);
+      slabOK &&= !!out && !!ref && out.louver.layers[0].count === ref.louver.layers[0].count
+        && dist(out.origin, ref.origin) < 1e-8 && dist(out.dir, ref.dir) < 1e-8;
     }
   }
-  check('单层百叶：斜壁往返合并前后的计数、出射方向与出射点一致', slabOK);
+  check('单层百叶：不折射时两种偏振模式的计数、出射方向与出射点一致', slabOK);
 
   const qwp = make('waveplate', { ...horizontal, fastAxis: 45, retard: 90 });
   const normal = { x: 0, y: -1 };

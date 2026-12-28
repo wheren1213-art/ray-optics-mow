@@ -381,7 +381,7 @@
     const t = Math.abs(o.thickness ?? 3);
     const sp = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));
     const psi = (o.azimuth ?? 45) * Math.PI / 180;
-    const tv = Math.max(t, Math.min(HL, HD) * 0.09);  // 亚像素厚度按视觉放大
+    const tv = Math.max(t,1e-6);  // 单层实体厚度，缩放只由相机控制
     // 分量一律带 (||0)：向量工具是惰性 z，2D 平面内的方向没有 z 键，直接乘会得到 NaN
     const at = (s, d, n) => ({
       x: A3.x + (u3.x || 0) * s + (f.e3.x || 0) * d + (n3.x || 0) * n,
@@ -412,19 +412,16 @@
       ];
     };
     const layer1 = [], layer2 = [];
-    // 视觉条数：真实条数（该方向上的支撑长度/间距）夹到 [4,12]
-    const m1 = Math.max(4, Math.min(12, Math.round((2 * reach(b1)) / sp)));
-    const m2 = Math.max(4, Math.min(12, Math.round((2 * reach(b2)) / sp)));
-    for (let j = 0; j < m1; j++) {
-      const q = -reach(b1) + 2 * reach(b1) * ((j + 0.5) / m1);
+    const bars1 = O.wallSamples(-reach(b1),reach(b1),-HL*b1.u+(o.shift1||0)*sp,sp,12);
+    const bars2 = O.wallSamples(-reach(b2),reach(b2),(o.shift2||0)*sp,sp,12);
+    for (const q of bars1) {
       const c = chord(q, b1, b2);
       if (!c) continue;
       const [s0, s1] = c;
       layer1.push([at(s0.u, s0.d, 0), at(s0.u, s0.d, tv)], [at(s0.u, s0.d, tv), at(s1.u, s1.d, tv)],
         [at(s1.u, s1.d, tv), at(s1.u, s1.d, 0)], [at(s1.u, s1.d, 0), at(s0.u, s0.d, 0)]);
     }
-    for (let j = 0; j < m2; j++) {
-      const q = -reach(b2) + 2 * reach(b2) * ((j + 0.5) / m2);
+    for (const q of bars2) {
       const c = chord(q, b2, b1);
       if (!c) continue;
       const [s0, s1] = c;
@@ -433,68 +430,52 @@
     }
     return Object.assign(w, {
       kind: 'louver', slats: layer1, slats2: layer2, tv,
-      finCount: m1, finCount2: m2, psi,
+      finCount: layer1.length/4, finCount2: layer2.length/4, psi,
       lines: w.lines.concat(layer1, layer2),
     });
   }
 
-  /* 单层百叶板。与正交百叶同一套板体，只画一层叶片，但叶片按 blade/azimuth 真的倾斜，
-     不能退化成普通扫掠面 —— 否则两个角度在 3D 里完全看不出来。
-     叶片坐标系与 optics.js 的 louver1Frame 一一对应：
-       inPlane = cosψ·u + sinψ·e   （叶片**排列**方向，ψ=方位角）
-       c       = cosβ·n + sinβ·inPlane （叶片展向，β=倾角，n 为板面法向）
-       wide    = n × inPlane        （叶片在板面内的展宽方向）
-     板体在板面内的两个约束（板长 HL、纵深 HD）要在 inPlane / wide 两个方向上分配：
-     ψ=0 时排布沿板长、展宽吃满纵深；ψ=90° 时正好反过来 —— 与正交百叶的两层一致。 */
+  // 用真实排条平面与板体求截面，斜片边缘裁到外轮廓内。
   function wireLouver1(o) {
-    const w = wireSweep(o);
+    const w=wireSweep(o);
     if (!w) return null;
-    const f = O.frame3(o);
-    const A3 = O.P3(o, O.center2d(o));
-    const u3 = O.D3(o, O.vec.norm(O.vec.sub(o.p2, o.p1)));
-    const e3 = f.e3;
-    const n3 = O.vec.norm(O.cross3(e3, u3));       // 板面法向
-    const HL = O.vec.dist(o.p1, o.p2) / 2;
-    const HD = w.half;
-    const t = Math.abs(o.thickness ?? 3);
-    const sp = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));
-    const beta = (o.blade ?? 0) * Math.PI / 180;
-    const psi = (o.azimuth ?? 0) * Math.PI / 180;
-    const cb = Math.cos(beta), sb = Math.sin(beta);
-    const cp = Math.cos(psi), sp2 = Math.sin(psi);
-    const tv = Math.max(t, Math.min(HL, HD) * 0.09);   // 亚像素厚度按视觉放大（同正交百叶）
-    const at = (s, d, n) => ({
-      x: A3.x + (u3.x || 0) * s + (e3.x || 0) * d + (n3.x || 0) * n,
-      y: A3.y + (u3.y || 0) * s + (e3.y || 0) * d + (n3.y || 0) * n,
-      z: (A3.z || 0) + (u3.z || 0) * s + (e3.z || 0) * d + (n3.z || 0) * n,
-    });
-    const inU = cp, inD = sp2;                     // inPlane 在 (u, e) 里的分量
-    const wiU = sp2, wiD = -cp;                    // wide = n × inPlane
-    const EPS = 1e-6;
-    // 沿 inPlane 能走多远、沿 wide 能展多宽：受板长 / 纵深两个约束同时限制
-    const halfAlong = Math.min(HL / Math.max(EPS, Math.abs(inU)), HD / Math.max(EPS, Math.abs(inD)));
-    const halfWide = Math.min(HL / Math.max(EPS, Math.abs(wiU)), HD / Math.max(EPS, Math.abs(wiD)));
-    // 叶片高度按 c 量：沿法向的投影要保持 t，所以 β 越大叶片本身越长
-    const tt = tv / Math.max(0.25, Math.abs(cb));
-    // 视觉条数：跟真实间距走，夹到 [4,12]（同正交百叶）
-    const m = Math.max(4, Math.min(12, Math.round((2 * halfAlong) / sp)));
-    const slats = [];
-    for (let j = 0; j < m; j++) {
-      const s = -halfAlong + 2 * halfAlong * ((j + 0.5) / m);
-      // 一片叶 = 沿 c 撑满板厚、沿 wide 展宽的一张薄片；四个角成矩形
-      const quad = [
-        { s: -halfWide, n: -tt * cb, along: -tt * sb },
-        { s: -halfWide, n: +tt * cb, along: +tt * sb },
-        { s: +halfWide, n: +tt * cb, along: +tt * sb },
-        { s: +halfWide, n: -tt * cb, along: -tt * sb },
-      ].map((q) => {
-        const dd = s * inD + q.s * wiD + q.along * inD;
-        const uu = s * inU + q.s * wiU + q.along * inU;
-        return at(uu, dd, q.n);
-      });
-      for (let i = 0; i < 4; i++) slats.push([quad[i], quad[(i + 1) % 4]]);
+    const f=O.frame3(o), origin=O.P3(o,O.center2d(o));
+    const u=O.D3(o,O.vec.norm(O.vec.sub(o.p2,o.p1))), v=f.e3;
+    const n=O.cross3(u,v); // 与光学计算一样，固定为 p1→p2 叉乘纵深
+    const frame=O.louver1Frame(o,n,u,v);
+    const HL=O.vec.dist(o.p1,o.p2)/2, HD=w.half;
+    const tv=Math.max(1e-6,Math.abs(o.thickness??3))/2;
+    const pitch=Math.max(1e-9,Math.abs(o.spacing??.3));
+    // 每个轴与板体 12 条棱相交，交点按在叶片平面内的极角排序。
+    const axes=[u,v,n], extents=[HL,HD,tv];
+    const { add, sub, mul, dot, dist }=O.vec;
+    const normal=mul(frame.w,-1);
+    const coeff=axes.map(a=>dot(normal,a));
+    const reach=coeff.reduce((r,a,i)=>r+Math.abs(a)*extents[i],0);
+    const anchor=-HL*coeff[0]-tv*coeff[2]+pitch*(o.shift1||0);
+    const slats=[];
+    let count=0;
+    for (const q of O.wallSamples(-reach,reach,anchor,pitch,12)) {
+      const poly=[];
+      for (let i=0;i<3;i++) {
+        if (Math.abs(coeff[i])<1e-10) continue;
+        const a=(i+1)%3, b=(i+2)%3;
+        for (const j of [-extents[a],extents[a]]) for (const k of [-extents[b],extents[b]]) {
+          const x=(q-j*coeff[a]-k*coeff[b])/coeff[i];
+          if (Math.abs(x)>extents[i]+1e-9) continue;
+          const p=add(add(mul(axes[a],j),mul(axes[b],k)),mul(axes[i],x));
+          if (!poly.some(s=>dist(p,s)<1e-9)) poly.push(p);
+        }
+      }
+      if (poly.length<3) continue;
+      const center=mul(poly.reduce(add),1/poly.length);
+      const angle=p=>Math.atan2(dot(sub(p,center),frame.e),dot(sub(p,center),frame.c));
+      poly.sort((a,b)=>angle(a)-angle(b));
+      const world=poly.map(p=>({z:0,...add(origin,p)}));
+      for (let i=0;i<world.length;i++) slats.push([world[i],world[(i+1)%world.length]]);
+      count++;
     }
-    return Object.assign(w, { kind: 'louver', slats, slats2: [], tv, finCount: m, lines: w.lines.concat(slats) });
+    return Object.assign(w,{kind:'louver',slats,slats2:[],tv,finCount:count,lines:w.lines.concat(slats)});
   }
 
   function wireRev(o) {

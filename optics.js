@@ -1221,28 +1221,49 @@
     return children;
   }
 
-  /* ---------- 正交百叶板（louver）= 微通道矩阵光波导的有效模型 ----------
-     实物（像航 MOW-PLATE 一类）：两片玻璃正交贴合，每片里密排着**垂直于板面**的
-     镜面条。一层里相邻两根条 + 上下两片板面围出一条平行通道；两层正交贴起来，
-     就是一格格 p×p、深 2t 的方形光管，四壁全是镜面。
+  /* 百叶几何。每层只有一排平行镜面。展开反射后，光线在该层内走直线，
+     反射数就是它穿过的内壁数。下一层与上一层垂直，上一层的反射不会
+     改变沿下一层排条方向的分量，但会把入射点沿该方向推进整整一层。
+     入射、出射端面与墙相交的棱线采用开区间：只数严格在板内的撞壁。
+     整体平移不应改变光线在单胞内的位置。 */
+  const LOUVER_RHO = 0.96;  // 理想模式的每次功率反射率
+  const WALL_EPS = 64 * Number.EPSILON;
+  const wallTolerance = (p, span, q = 0) =>
+    Math.min(p * 1e-6, WALL_EPS * Math.max(p, Math.abs(span), Math.abs(q)));
 
-     关键一点：**所有管壁都平行于板面法线**。于是
-       · 轴向分量 u·n 严格守恒 —— 光进得来就一定从背面出去，不会被原路弹回；
-       · 横向分量每撞一次壁翻一次符号 —— 奇数次翻转 = 出射方向是入射方向的镜像；
-       · 撞壁次数 = 该层内的横向漂移 ÷ 间距，再加上入射点落在单胞里的相位。
-     所以窄角光 0 次反射直穿、稍大角度 1 次反射变镜像、再大 2 次又直穿……一档档交替；
-     每撞一次按镜面反射率 ρ 掉一点亮度，掠射光撞几十次自然就消失了。
-     出射光的横向镜像正是 MOW「光场复制」的来源：板后得到一个对称的实像。 */
+  // 返回沿横向行进方向距下一壁的正距离。q 以板上固定基准为原点。
+  function wallDistance(q, u, p) {
+    const f = ((u < 0 ? -q : q) % p + p) % p;
+    const eps = wallTolerance(p, q);
+    return f <= eps || p - f <= eps ? p : p - f;
+  }
 
-  const LOUVER_RHO = 0.96;           // 撞一次镜面壁的反射率（真实镀层 95%~99%）
+  function louverBounceCount(drift, phase, p, q = 0) {
+    if (!(drift > 0 && p > 0)) return 0;
+    const eps = wallTolerance(p, drift, q);
+    const s = phase > wallTolerance(p, q) ? phase : p;
+    return drift <= s + eps ? 0 : Math.ceil((drift - s - eps) / p);
+  }
 
-  // 该层内的撞壁次数。drift = 厚度内的横向漂移，phase = 单胞内到"顺漂移方向那堵墙"的距离
-  function louverBounceCount(drift, phase, p) {
-    if (!(drift > 0)) return 0;
-    let s = phase;
-    if (!(s > 1e-12)) s = p;         // 正好落在墙上：先走一整格，免得重复计数
-    if (drift < s) return 0;
-    return Math.floor((drift - s) / p) + 1;
+  // 显示时从真实排条中等距抽取若干条。既不把条距重新均分，也不补画不存在的条。
+  function wallSamples(lo, hi, anchor, pitch, limit) {
+    if (!(pitch>0 && hi>lo && limit>0)) return [];
+    const eps = wallTolerance(pitch,hi-lo,anchor) / pitch;
+    const start = Math.floor((lo-anchor)/pitch+eps)+1;
+    const stop = Math.ceil((hi-anchor)/pitch-eps)-1;
+    const count = stop-start+1, take = Math.min(limit,count);
+    if (!(take>0 && Number.isSafeInteger(count))) return [];
+    return Array.from({length:take}, (_,i) =>
+      anchor+(start+Math.floor((i+.5)*count/take))*pitch);
+  }
+
+  // 仅为光线探测器保留剖面。横轴为朝第一面墙的单胞坐标，纵轴为相对层深。
+  // 首次撞壁后两种步长交替，任意反射数只需常量空间。
+  function straightSection(p, t, s, drift, count) {
+    const start = 1 - s / p, x = start + drift / p - count;
+    const step = count ? p / drift : 0;
+    return { p, t, start, end: Math.min(1, Math.max(0, count % 2 ? 1-x : x)),
+      first: count ? s / drift : 0, oddStep: step, evenStep: step, back: false, drift };
   }
 
   /* 两层通道的走向 = 把 {v1, v2} 这一对正交方向绕板面法线转 ψ（参数 azimuth）。
@@ -1277,87 +1298,85 @@
     return n > 1 ? Math.asin(Math.min(1, n * Math.sin(a))) : a;
   }
 
-  // 观察器反求出候选入射光后，仍需在同一入射位置验证两层各自的真实反射次数。
-  function louverCounts(o, P, u0, dn, b1, b2, realistic = false) {
-    // Snell 定律。切向分量和法向分量同时乘介质折射率后再相除。
+  // P 为等效入射位置。两层固定基准分别是 p1、板中心，偏移用格数表示。
+  // 正反入射只改变层序；玻璃开关只改变板内斜率，不改变层间传递规则。
+  function louverCounts(o, P, u0, dn, b1, b2, realistic = false, sections = null) {
     const n = plateIndex(o, realistic);
     if (n > 1) dn = Math.sqrt(n*n - 1 + dn*dn);
-    const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));   // 单层厚度 = 该层的通道深度
-    const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));   // 单胞宽度 = 条间距
-    const A = o.p1, C = mid(o.p1, o.p2);
-    const modp = (a) => ((a % p) + p) % p;
-
-    // 第 1 层按 b1 排条：只看 b1 方向的漂移；第 2 层按 b2 排条：只看 b2 方向的漂移
+    const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));
+    const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));
     const u1 = dot(u0, b1), u2 = dot(u0, b2);
-    // 在第一层里沿另一族管壁法线的分量不会翻转。进入第二层时要补上这段横移。
-    // 保留薄板等效出射点，只有玻璃光路更新相邻两层的通道相位。
-    const shifted = realistic && o.glassPath;
-    const reverse = shifted && dot(u0, cross3(b2,b1)) > 0;
-    const f1 = modp(dot(sub(P, A), b1) + (reverse ? u1*t/dn : 0));
-    const f2 = modp(dot(sub(P, C), b2) + (shifted && !reverse ? u2*t/dn : 0));
-    const k1 = louverBounceCount((Math.abs(u1) / dn) * t, u1 > 0 ? p - f1 : f1, p);
-    const k2 = louverBounceCount((Math.abs(u2) / dn) * t, u2 > 0 ? p - f2 : f2, p);
+    const reverse = dot(u0, cross3(b2, b1)) > 0;
+    const d1 = u1*t/dn, d2 = u2*t/dn;
+    const q1 = dot(sub(P, o.p1), b1) - p*(o.shift1 || 0) + (reverse ? d1 : 0);
+    const q2 = dot(sub(P, mid(o.p1,o.p2)), b2) - p*(o.shift2 || 0) + (reverse ? 0 : d2);
+    const s1 = wallDistance(q1, u1, p), s2 = wallDistance(q2, u2, p);
+    const k1 = louverBounceCount(Math.abs(d1), s1, p, q1);
+    const k2 = louverBounceCount(Math.abs(d2), s2, p, q2);
+    if (sections) {
+      sections[1] = straightSection(p, t, s1, Math.abs(d1), k1);
+      sections[2] = straightSection(p, t, s2, Math.abs(d2), k2);
+    }
     return { k1, k2 };
+  }
+
+  // 两种板共用相同的功率和偏振计算。理想壁面每两次反射恢复方向和偏振，
+  // 但功率按实际总次数衰减，低亮度统一交给 trace 的相对截断处理。
+  function louverOutput(ray, hit, o, exit, walls, n, realistic, sections) {
+    if (walls.some(w => !Number.isSafeInteger(w.count) || w.count < 0)) return [];
+    let out;
+    if (realistic) {
+      out = aluminumLouver(ray, o, exit, walls, n);
+    } else {
+      let u = norm(ray.dir), S = ray.S;
+      if (!S) {
+        const { p, s } = raySP(ray);
+        S = [p+s, p-s, 0, 0];
+      }
+      let total = 0;
+      const layers = [];
+      for (const { index, count, normal } of walls) {
+        total += count;
+        layers.push({ index, count });
+        if (count % 2) {
+          const before = u;
+          u = sub(u, mul(normal, 2 * dot(u, normal)));
+          S = polApply(S, before, u, incidentS(before, normal), muDiag(1, -1));
+        }
+      }
+      const gain = Math.pow(LOUVER_RHO, total);
+      const child = makeChild(exit, u, ray, undefined, null, S.map(v => v * gain));
+      child.louver = { layers };
+      out = [child];
+    }
+    if (sections) {
+      // 斜叶片遇全反射时没有外逸光，探测器仍应显示在首次到达端面前的反射。
+      const event = out[0]?.louver || { layers: walls.map(({index,count}) => ({index,count})), trapped: true };
+      const sin2 = Math.max(0,1-Math.min(1,dot(norm(ray.dir), n)**2));
+      event.angle = Math.asin(Math.sqrt(sin2)) * 180 / Math.PI;
+      event.inside = Math.asin(Math.sqrt(sin2)/plateIndex(o,realistic)) * 180 / Math.PI;
+      for (const layer of event.layers) layer.section = sections[layer.index];
+      if (!out.length) hit.louver = event;
+    }
+    return out;
   }
 
   function louverInteract(ray, hit, o, e3, scene) {
     const realistic = !!scene?.settings?.polRealistic;
-    const u0 = norm(ray.dir);
-    let n = norm(hit.normal);
-    if (dot(u0, n) > 0) n = mul(n, -1);                // 法线转到入射侧
-    const v1 = norm(sub(o.p2, o.p1));                  // 板长方向
-    // 增强模式与波片和 3D 线框一样用固定的板内纵深轴。旧模式保留原来的侧视约定。
-    const v2 = e3 ? norm(e3) : realistic ? { x: 0, y: 0, z: 1 } : cross3(n, v1);
+    const u0 = norm(ray.dir), n = norm(hit.normal);
+    const v1 = norm(sub(o.p2, o.p1)), v2 = e3 ? norm(e3) : V3(0,0,1);
     const dn = Math.abs(dot(u0, n));
-    if (dn < 1e-9) return [makeChild(hit.point, mul(u0, -1), ray)];   // 贴着板面走：当作全反射
-
+    if (dn < 1e-12) return [];
     const { b1, b2 } = louverFrame(o, v1, v2);
-    const { k1, k2 } = louverCounts(o, hit.point, u0, dn, b1, b2, realistic);
-
-    if (realistic) {
-      const walls = [{ index: 1, count: k1, normal: b1 }, { index: 2, count: k2, normal: b2 }];
-      // 与 view3d.wireLouver 的实体位置对应。由背面射入时先碰第 2 层。
-      if (dot(u0, cross3(v2, v1)) > 0) walls.reverse();
-      return aluminumLouver(ray, o, hit.point, walls, n);
-    }
-
-    // 理想模式：奇数次翻转 = 该横向分量取反；轴向分量始终不变。
-    // 每次翻转都是一次镜面反射，偏振要按平面镜 Jones（rs=+1、rp=−1）跟着翻，
-    // 否则方位角 45° 下斜墙会把 P/S 按入射角拧成假角度（同一束光出射颜色各不相同）
-    let u = u0;
-    let S = ray.S ? ray.S.slice() : null;
-    const flip = (B) => {
-      const before = u;
-      u = sub(u, mul(B, 2 * dot(u, B)));
-      if (S) S = polApply(S, before, u, incidentS(before, B), muDiag(1, -1));
-    };
-    if (k1 & 1) flip(b1);
-    if (k2 & 1) flip(b2);
-    const kk = Math.min(400, k1 + k2);
-    if (S) S = S.map((v) => v * Math.pow(LOUVER_RHO, kk));
-    const child = makeChild(hit.point, u, ray, ray.brightness * Math.pow(LOUVER_RHO, kk), null, S);
-    child.louver = { layers: [{ index: 1, count: k1 }, { index: 2, count: k2 }] };
-    return [child];
+    const sections = scene?.__hits ? [] : null;
+    const { k1, k2 } = louverCounts(o, hit.point, u0, dn, b1, b2, realistic, sections);
+    const walls = [{ index: 1, count: k1, normal: b1 }, { index: 2, count: k2, normal: b2 }];
+    if (dot(u0, cross3(b2, b1)) > 0) walls.reverse();
+    // 外部仍为等效薄板，和人眼的反向求解、贴膜及扫描使用同一个参考面。
+    return louverOutput(ray, hit, o, hit.point, walls, n, realistic, sections);
   }
 
-  /* ---------- 单层百叶（louver1）= 单层微通道光波导 ----------
-     就是正交百叶的其中一层：一排**平行的镜面叶片**。两片板面 + 相邻两片叶片围出一条
-     通道，光在里面弹跳。与正交百叶不同的是叶片方向可调：
-
-       · blade（叶片倾角）：在**侧视平面内**把叶片从板面法线偏开。2D 里直接看得见，
-         它决定"直穿窗"朝哪边偏 —— 相当于百叶窗把叶片转个角度；
-       · tilt （叶片偏转）：把叶片朝**纵深**方向倒（对竖直放置的板就是绕竖直 z 轴转）。
-         2D 正投影看不出来，只有 3D 能看到；它决定水平方向的透光窗。
-
-     这里**真的在板内走一遍**（有限次镜面弹跳），而不是套公式：
-       每一步比较"到后表面的距离"和"到最近一堵叶片墙的距离"，谁先到算谁；
-       撞墙按镜面翻方向、亮度乘 ρ；从**前表面**拐出去就是被挡回去了。
-     叶片垂直于板面（blade=0）时墙法线平行于板面，反射不改变沿法线（轴向）的分量，
-     所以光一定从背面出去（与正交百叶一致）；叶片一斜，反射就会把一部分光拐回去，
-     这时才真的开始挡光 —— 这是斜百叶做定向控制（比如 HUD 防倒灌）的原理。 */
-
-  const LOUVER1_MAXB = 400;     // 理想模式保留旧上限。增强模式合并完整往返，只逐段求入口和出口。
-
+  /* 单层百叶。叶片沿固定的板厚方向 v1 × v2 偏转，不能随入射面翻转。 */
   /* 叶片的两个自由度（这才是百叶的完整参数化）：
        blade  叶片倾角：叶片法线从板面内方向抬起多少 —— 剖面里的倾斜，2D 直接看得见，
               它把透光窗整体偏到一边（±90° 退化）；
@@ -1377,84 +1396,62 @@
 
   function louver1Interact(ray, hit, o, e3, scene) {
     const realistic = !!scene?.settings?.polRealistic;
-    let u0 = norm(ray.dir);
-    let n = norm(hit.normal);
-    if (dot(u0, n) > 0) n = mul(n, -1);                // 法线转到入射侧
-    const v1 = norm(sub(o.p2, o.p1));
-    const v2 = e3 ? norm(e3) : realistic ? { x: 0, y: 0, z: 1 } : cross3(n, v1);
-    if (Math.abs(dot(u0, n)) < 1e-9) return [makeChild(hit.point, mul(u0, -1), ray)];
-
+    const n = norm(hit.normal), incident = norm(ray.dir);
+    if (Math.abs(dot(incident, n)) < 1e-12) return [];
+    const v1 = norm(sub(o.p2, o.p1)), v2 = e3 ? norm(e3) : V3(0,0,1);
+    const front = norm(cross3(v1, v2));
+    const reverse = dot(incident, front) < 0, nf = reverse ? mul(front,-1) : front;
     const medium = plateIndex(o, realistic);
-    if (medium > 1) u0 = plateFace(u0, n, 1, medium).dir;
-    const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));   // 板厚 = 通道深度
-    const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));   // 条间距
-    // n 指向入射侧；叶片坐标系必须用**透过方向** nf = −n 来建，
-    // 否则叶片倾角会反号（斜向一侧变成斜向另一侧）
-    const nf = mul(n, -1);
-    const { w } = louver1Frame(o, nf, v1, v2);
-    // spacing 就是相邻叶片的**法向**间距（沿板面量出来会随方位角变大）
-    const pw = p;
-    const modp = (a) => ((a % pw) + pw) % pw;
-
-    let P = hit.point, dir = u0, bright = ray.brightness, depth = 0;
-    /* 理想模式逐次翻转。增强模式先确定撞壁次数与出口，再计算累积复振幅。
-       管壁是镜面，除了把方向折回去，还要按平面镜的 Jones（rs=+1、rp=−1）改偏振态。
-       少了这一步会出两种错：
-         · 斜墙（方位角 ≠ 0/90）把一束纯 P 光按入射角"拧"成不同颜色 —— 同一束光的
-           不同光线因为撞墙角度不同，出来有的偏红有的偏蓝，检偏器再怎么转都分不干净；
-         · 45° 斜墙本来就该把面内偏振转成垂直纸面（镜像一次 = 偏振转 90°），
-           不折的话颜色和实测透过率对不上。
-       理想模式每折一次同时乘 ρ，所以 S 始终与 bright 同步。 */
-    let skipped = 0;
-    let S = ray.S ? ray.S.slice() : null;
-    for (let i = 0; i <= LOUVER1_MAXB; i++) {
-      const fw = dot(dir, nf);          // 沿板厚的推进分量（>0 才是往后表面走）
-      // 到前 / 后表面的距离（沿 dir）
-      const tFace = fw > 1e-12 ? (t - depth) / fw : (fw < -1e-12 ? depth / -fw : Infinity);
-      // 到最近一堵叶片墙的距离
-      const dw = dot(dir, w);
-      let tWall = Infinity;
-      if (Math.abs(dw) > 1e-12) {
-        // 增强模式第一次后已经落在壁上，下一壁相距整格，避免重复取模的舍入误差。
-        const f = realistic && i ? 0 : modp(dot(P, w));
-        let s = dw > 0 ? pw - f : f;
-        if (!(s > 1e-12)) s = pw;                       // 正落在墙上：算整格
-        tWall = s / Math.abs(dw);
+    const u = medium > 1 ? plateFace(incident, n, 1, medium).dir : incident;
+    const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));
+    const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));
+    // w 指向排条正方向。spacing 是相邻反光面之间的垂直距离。
+    const { w: wall, inPlane } = louver1Frame(o, front, v1, v2);
+    const w = o.blade ? mul(wall, -1) : inPlane;
+    // 正向入射面以 p1 为基准；从背面进光时仍然是同一排有斜率的叶片。
+    const q = dot(sub(hit.point, o.p1), w) + (reverse ? t * dot(front,w) : 0) - p*(o.shift1 || 0);
+    const du = dot(u, w), speed = Math.abs(du), dn = dot(u, nf);
+    const s = wallDistance(q, du, p), drift = speed * t / dn;
+    const sections = scene?.__hits ? [] : null;
+    let count = 0, exit;
+    if (!o.blade || drift <= s + wallTolerance(p, drift, q)) {
+      count = louverBounceCount(drift, s, p, q);
+      // 平行直壁：把展开的终点折回原单胞，保留沿叶片展宽方向的位移。
+      const travel = mul(u, t / dn);
+      if (count) {
+        const last = drift - s - (count - 1) * p;
+        const folded = count % 2 ? s - last : s - p + last;
+        exit = add(hit.point, add(travel, mul(w, Math.sign(du) * (folded - drift))));
+      } else exit = add(hit.point, travel);
+      if (sections) sections[1] = straightSection(p, t, s, drift, count);
+    } else {
+      // 斜壁：反射后轴向分量也会改变，不能套用 t*tan(θ)/p。
+      // 第一壁距入口 first，随后相邻两壁的路程恒为 step，推进深度交替为 a 和 b。
+      // 到达第 2j+1 壁的深度为 z+j(a+b)，第 2j+2 壁再加 a。
+      const v = sub(u, mul(w, 2*du)), dv = dot(v, nf);
+      const first = s/speed, step = p/speed, z = first*dn, a = dv*step, b = dn*step;
+      const eps = WALL_EPS * Math.max(t, Math.abs(z), Math.abs(a));
+      let back = z+a <= eps, depth = z;
+      count = 1;
+      if (!back && z+a < t-eps) {
+        // z<=b 且 z+a>0，所以一个完整往返严格朝出口前进。
+        const delta = a+b;
+        const pairs = Math.max(0, Math.ceil((t-z-eps)/delta) - 1);
+        count += 2*pairs;
+        if (!Number.isSafeInteger(count)) return [];
+        depth += pairs*delta;
+        if (depth+a < t-eps) { depth += a; count++; }
       }
-      // 先到面：出去了（dn>0 = 从背面透出；dn<0 = 从前表面拐回去 = 被挡）
-      if (!(tWall < tFace)) {
-        const Pe = add(P, mul(dir, tFace));
-        if (realistic) return aluminumLouver(ray, o, Pe, [{ index: 1, count: i + skipped, normal: w }], n);
-        const child = makeChild(Pe, dir, ray, bright, null, S);
-        child.louver = { layers: [{ index: 1, count: i }] };
-        return [child];
-      }
-      // 从第一壁起，两个相邻反射组成一个周期。检查中间点和末点，防止倾斜叶片从前表面提前出射。
-      if (realistic && i === 1) {
-        const middle = depth + fw * tWall;
-        const advance = mul(add(dir, u0), tWall);
-        const delta = dot(advance, nf);
-        if (delta === 0) return [];   // 中间点也未出界，恰好封闭的往返
-        const cycles = Math.floor(delta > 0 ? (t - depth) / delta : middle / -delta) - 1;
-        if (cycles > 0) {
-          skipped = 2 * cycles;
-          if (!Number.isSafeInteger(skipped)) return [];
-          P = add(P, mul(advance, cycles));
-          depth += delta * cycles;
-        }
-      }
-      // 先到墙：镜面翻一次，继续走
-      P = add(P, mul(dir, tWall));
-      depth += tWall * fw;
-      const before = dir;
-      dir = sub(dir, mul(w, 2 * dot(dir, w)));
-      if (!realistic) {
-        if (S) S = polApply(S, before, dir, incidentS(before, w), muDiag(1, -1));
-        bright *= LOUVER_RHO;
-        if (S) S = S.map((v) => v * LOUVER_RHO);
-      }
+      const odd = count % 2, last = ((back ? 0 : t) - depth) / (odd ? dv : dn);
+      const evenTravel = first + Math.floor((count-1)/2)*step + (odd ? 0 : last);
+      const oddTravel = Math.floor(count/2)*step + (odd ? last : 0);
+      exit = add(hit.point, add(mul(u, evenTravel), mul(v, oddTravel)));
+      if (sections) sections[1] = { p, t, start: 1-s/p, end: Math.min(1,Math.max(0,odd ? 1-last/step : last/step)),
+        first: z/t, oddStep: a/t, evenStep: b/t, back, drift };
     }
-    return [];      // 弹太多次：按吸收处理
+    const out = louverOutput(ray, hit, o, exit, [{ index: 1, count, normal: w }], n, realistic, sections);
+    if (sections && out[0]) out[0].louver.exit = exit;
+    return out;
   }
 
   function beamSplitterInteract(ray, hit, obj) {
@@ -1911,6 +1908,23 @@
   }
 
   // 采用低差异角采样，换算 dΩ 后按朗伯余弦加权。白屏总功率与行、列、每点采样数无关。
+  // 屏幕自身的相对辐亮度，与发光面投影余弦分开。PLOS ONE 16:e0248180
+  // 图 3 给出两个 IPS 样屏的水平、垂直 von Mises 拟合系数，测量范围 ±60°。
+  // 沿屏高为 U，沿屏宽为 V。一般方位在两轴的系数间用方向余弦平方插值。
+  function lcdProfile(o) {
+    if (o.angleModel==='cg247x') return { u:2.62, v:3.37 };
+    if (o.angleModel==='u2415b') return { u:2.90, v:2.85 };
+    if (o.angleModel!=='custom') return null;
+    const fit = v => Math.log(Math.min(100,Math.max(.01,Number.isFinite(v)?v:100))/100) / (Math.SQRT1_2-1);
+    return { u:fit(o.at45U), v:fit(o.at45V) };
+  }
+  function lcdGain(profile,du,dv) {
+    if (!profile) return 1;
+    // exp(κ(cosθ-1))，归一到法向亮度。等式 1-cosθ=sin²θ/(1+cosθ) 避免正入射除零。
+    const cos=Math.sqrt(Math.max(0,1-du*du-dv*dv));
+    return Math.exp(-(profile.u*du*du + profile.v*dv*dv)/(1+cos));
+  }
+
   function lcdEmit(o, settings = {}, world = false) {
     const f = panelFrame(o, world), grid = lcdGrid(o, settings, world);
     if (f.height < EPS || !(o.brightness > 0)) return [];
@@ -1920,7 +1934,7 @@
     const b = grid.full ? Math.min(179.8, Math.max(0, o.spreadH)) * deg : 0;
     const wl = defaultWavelengthOf(settings, o) ?? 550;
     const seeds = [];
-    const axis = lcdPolarizationAxis(o, f);
+    const axis = lcdPolarizationAxis(o, f), profile = lcdProfile(o);
     const { count, rows, cols } = grid;
     for (const cell of grid.points) {
       const rgb = cell.color;
@@ -1942,7 +1956,7 @@
         sum += w;
       }
       for (const { dir, w } of dirs) {
-        const brightness = total * w / sum;
+        const brightness = total * w / sum * (profile ? lcdGain(profile,dot(dir,f.u),dot(dir,f.v)) : 1);
         const seed = { origin, dir, brightness, wavelength: wl, lcd: cell };
         seed.S = lcdStokes(o, axis, dir, brightness);
         const sp = spOfS(seed.S);
@@ -1963,15 +1977,25 @@
       polarization: p.polarization ?? 's', polAngle: p.polAngle ?? 0, polHand: p.polHand ?? 'right',
       spread: p.spread ?? 120, spreadH: p.spreadH ?? 120,
       cols: p.cols ?? 16, rows: p.rows ?? 9, samples: p.samples ?? 24,
+      angleModel: p.angleModel ?? 'uniform', at45U:p.at45U ?? 100, at45V:p.at45V ?? 100,
       pattern: p.pattern ?? 'white', image: p.image || null,
       emit(settings) { return lcdEmit(this, settings, false); },
     }),
   });
 
+  // 平行光的等距采样若恰好每步跨若干整格，所有光都会打在同一单胞位置。
+  // 每个等宽采样区间仍然只取一点，用中心对称的无理数序列错开位置。
+  // 单光线和角度光源的几何不变；每次重绘及 2D / 3D 中剖面可复现。
+  function beamPosition(i, n, mix, depth=false) {
+    if (!mix || n<=1) return i+.5;
+    const offset=.5+(i-(n-1)/2)*(depth ? Math.SQRT2-1 : (Math.sqrt(5)-1)/2);
+    return i+(offset-Math.floor(offset));
+  }
+
   reg('beam', {
     cat: 'lightSource', placement: 'line', icon: '≡', label: '光束',
     create: (p = {}) => ({
-      type: 'beam', isSource: true,
+      type: 'beam', isSource: true, mixCells: p.mixCells ?? true,
       p1: p.p1 || { x: -300, y: -50 }, p2: p.p2 || { x: -300, y: 50 },
       brightness: p.brightness ?? 1, wavelength: p.wavelength ?? 550,
       polarization: p.polarization ?? 'unpolarized',
@@ -1988,7 +2012,7 @@
         const rays = [];
         const push = (pos, dir, br) => rays.push(applySourcePol({ origin: pos, dir, wavelength: wl, brightness: br }, this));
         for (let i = 0; i < Npos; i++) {
-          const pos = add(A, mul(t, ((i + 0.5) / Npos) * L));
+          const pos = add(A, mul(t, (beamPosition(i,Npos,S.mixBeam && this.mixCells) / Npos) * L));
           if (half <= 0) {
             push(pos, dir0, this.brightness / Npos);
           } else {
@@ -2369,6 +2393,7 @@
       p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
       thickness: p.thickness ?? 3,       // 单层板厚（= 反光条的"通道长度"，两层贴合 → 总厚 2t）
       spacing: p.spacing ?? 0.3,         // 相邻反光条的间距
+      shift1: p.shift1 ?? 0, shift2: p.shift2 ?? 0,  // 两层的排条偏移，以格为单位
       azimuth: p.azimuth ?? 45,          // 两层的方位：绕板面法线转，默认 45°（方口斜着摆）
       // 透光半角 = atan(间距/板厚)，再按方位角放大（见 louverTau）。
       // 间距必须明显小于板厚才是百叶：0.3/0.8 这种「间距比板厚还大」的组合算出 ±69°，等于玻璃窗。
@@ -2384,7 +2409,8 @@
       type: 'louver1',
       p1: p.p1 || { x: 0, y: -100 }, p2: p.p2 || { x: 0, y: 100 },
       thickness: p.thickness ?? 3,       // 板厚（= 通道深度）
-      spacing: p.spacing ?? 0.3,         // 相邻叶片的间距
+      spacing: p.spacing ?? 0.3,         // 相邻叶片的法向间距
+      shift1: p.shift1 ?? 0,
       blade: p.blade ?? 0,               // 叶片倾角：剖面内的倾斜，2D 可见
       azimuth: p.azimuth ?? 0,           // 叶片方位：板面内转向，2D 不可见、3D 可见
       intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
@@ -2415,6 +2441,29 @@
       if (!seen) return { t: 0, point: p, normal: f.n, obj: o };
     }
     return null;
+  }
+
+  // 单层板从入射参考面推进到真实出口。放在参考面与出口之间的平行薄片
+  // 视为出口贴片，按标注位置排序，取整段板内传播后的横向坐标检验口径。
+  // 这也让紧贴出口的第二块板能在 t=0 处接力，不会被防自交的微小偏移跳过。
+  function surfaceHit(r, plates, is3) {
+    const slab=r.slab;
+    if (!slab || dot(r.dir,slab.n)<=EPS) return null;
+    let best=null;
+    for (const {o,f} of plates) {
+      if (o===slab.board || slab.seen.includes(o)) continue;
+      if (Math.abs(Math.abs(dot(slab.n,f.n))-1)>1e-10) continue;
+      const h=dot(sub(f.c,slab.start),slab.n);
+      if (h < -EPS || h>slab.depth+EPS || (isBladePanel(o) && h<=EPS)) continue;
+      if (best && (h>best.h+EPS || (Math.abs(h-best.h)<=EPS &&
+          (!isBladePanel(best.obj) || isBladePanel(o))))) continue;
+      const shift=mul(slab.n,slab.depth-h);
+      const q=sub(slab.end,shift), origin=sub(q,r.dir);
+      const hit=is3 ? intersect3(o,origin,r.dir) : o.intersect(origin,r.dir);
+      if (!hit || Math.abs(hit.t-1)>1e-6) continue;
+      best={...hit,t:0,h,point:q,obj:o,surface:slab.end,shift};
+    }
+    return best;
   }
 
   function filmIntersect(o, d) {
@@ -3390,9 +3439,10 @@
     const br = (o.brightness ?? 1) / (N * M);
     const rays = [];
     for (let i = 0; i < N; i++) {
-      const s = ((i + 0.5) / N) * L;
+      const mix=S.mixBeam && o.mixCells;
+      const s = (beamPosition(i,N,mix) / N) * L;
       for (let j = 0; j < M; j++) {
-        const off = ((j + 0.5) / M - 0.5) * L;
+        const off = (beamPosition(j,M,mix,true) / M - 0.5) * L;
         const org = add(add(A, mul(axis, s)), mul(across, off));
         rays.push(applySourcePol({ origin: org, dir: dir0, wavelength: wl, brightness: br }, o));
       }
@@ -3439,7 +3489,7 @@
         if (!boards.has(ev.obj)) boards.set(ev.obj, panelFrame(ev.obj, true));
         const f = boards.get(ev.obj);
         const image = sub(seed.origin, mul(f.n, 2 * dot(sub(seed.origin, f.c), f.n)));
-        const a = r.points[r.points.length - 2], d = norm(sub(r.points[r.points.length - 1], a));
+        const a = segmentStart(r,r.points.length - 2), d = norm(sub(r.points[r.points.length - 1], a));
         const t = dot(sub(image, a), d);
         const p = add(a, mul(d, t));
         if (t > EPS && dist(image, p) <= 1e-7 * Math.max(1, t)) {
@@ -3475,6 +3525,31 @@
   }
 
   /* ===================== 追踪主循环 ===================== */
+  // 按百叶上的实际入射事件统计，避免下游分束重复计算共同的上游光路。
+  function recordLouver(stats, board, event) {
+    let s = stats.get(board);
+    if (!s) {
+      s = { total: 0, zero: 0, one: 0, many: 0, max: 0, main: 0, ghost: 0, even: 0,
+        returned: 0, trapped: 0, histogram: new Map(), sample: {} };
+      stats.set(board, s);
+    }
+    const layers = event.layers, total = layers.reduce((sum,l) => sum + l.count, 0);
+    function increment(key) {
+      s[key]++;
+      if (!s.sample[key]) s.sample[key] = event;
+    }
+    s.total++;
+    s.max = Math.max(s.max, total);
+    s.histogram.set(total, (s.histogram.get(total) || 0) + 1);
+    increment(total === 0 ? 'zero' : total === 1 ? 'one' : 'many');
+    if (event.trapped) increment('trapped');
+    else if (layers[0].section?.back) increment('returned');
+    else if (layers.length === 2) {
+      const odds = (layers[0].count % 2) + (layers[1].count % 2);
+      increment(['even','ghost','main'][odds]);
+    }
+  }
+
   function trace(scene) {
     const S = scene.settings || {};
     // 公式属性在追踪前统一求解（几何、绘制、命中都会读到最新的数值）
@@ -3494,6 +3569,8 @@
     const queue = [];
     const hitLog = [];
     const ctx = Object.assign({}, scene, { __hits: hitLog });
+    const louverStats = new Map();
+    const hasLouvers = scene.objects.some(o => isBladePanel(o) && !o.passive);
 
     /* 3D 分支：同一套主循环，只把「发射 / 求交 / 交互」三处换成升维版本。
        2D 分支走的仍是原来的对象与方法，行为逐位不变。 */
@@ -3502,6 +3579,10 @@
     if (is3 && LOCAL_WM) for (const o of scene.objects) LOCAL_WM.delete(o);
     const lcdSources = new Map();
     const films = scene.objects.filter(o => isFilm(o) && o.enabled && !o.passive).map(o => ({ o, f: panelFrame(o, is3) }));
+    const plates = scene.objects.some(o => o.type === 'louver1' && !o.passive)
+      ? scene.objects.filter(o => !o.passive && o.p1 && o.p2 &&
+        (isBladePanel(o) || POL3_TYPES[o.type] || (isFilm(o) && o.enabled)))
+        .map(o => ({o, f:panelFrame(o,is3)})) : [];
     const _p3 = is3 ? new Map() : null;
     const asObj3 = (o) => {
       if (!is3) return o;
@@ -3514,7 +3595,9 @@
     for (let si = 0; si < scene.objects.length; si++) {
       const o = scene.objects[si];
       if (o.isSource && typeof o.emit === 'function') {
-        const seeds = (is3 ? emit3(o, S) : o.emit(S)) || [];
+        const settings = hasLouvers && o.type==='beam' && o.mixCells && !(o.emisAngle>0)
+          ? { ...S, mixBeam:true } : S;
+        const seeds = (is3 ? emit3(o, settings) : o.emit(settings)) || [];
         if (is3 && o.type === 'lcdSource') lcdSources.set(si, seeds);
         for (let j = 0; j < seeds.length; j++) {
           const s = seeds[j];
@@ -3550,7 +3633,7 @@
         out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth, events: r.events });
         continue;
       }
-      let best = films.length ? contactFilm(r, films) : null;
+      let best = r.slab ? surfaceHit(r, plates, is3) : (films.length ? contactFilm(r, films) : null);
       for (const o of scene.objects) {
         if (best?.t === 0) break;
         if (o.passive) continue;
@@ -3560,8 +3643,8 @@
         if (!h || !(h.t > 1e-6)) continue;
         // 共面贴膜约定在百叶出光侧，元件的创建顺序不影响结果。
         if (best && Math.abs(h.t - best.t) <= EPS) {
-          if (isBladePanel(best.obj) && isFilm(o)) continue;
-          if (isBladePanel(o) && isFilm(best.obj)) best = null;
+          if (isBladePanel(best.obj) && (isFilm(o) || (best.obj.type==='louver1' && POL3_TYPES[o.type]))) continue;
+          if (isBladePanel(o) && (isFilm(best.obj) || (o.type==='louver1' && POL3_TYPES[best.obj.type]))) best = null;
         }
         if (!best || h.t < best.t) best = { ...h, obj: o };
       }
@@ -3569,17 +3652,36 @@
         out.push({ points: [...r.path, add(r.origin, mul(r.dir, FAR))], segS: r.segS, wavelength: r.wavelength, brightness: r.brightness, b0: r.b0, bs: r.bs, bp: r.bp, S: r.S, src: r.src, idx: r.idx, escaped: true, depth: r.depth, events: r.events });
         continue;
       }
-      const point = best.point;
+      const point = best.surface || best.point;
       const iobj = asObj3(best.obj);
       const children = iobj.interact(
         { origin: r.origin, dir: r.dir, wavelength: r.wavelength, brightness: r.brightness, bs: r.bs, bp: r.bp, S: r.S, depth: r.depth },
         best, ctx
       );
+      if (best.shift) for (const c of children || []) {
+        c.origin = add(c.origin,best.shift);
+        if (c.louver?.exit) c.louver.exit = add(c.louver.exit,best.shift);
+      }
+      const louver = children?.[0]?.louver || best.louver;
+      let slab = null;
+      if (louver?.exit && !louver.layers[0].section.back) {
+        const v = sub(louver.exit,point), n0 = norm(best.normal);
+        const n = dot(v,n0)<0 ? mul(n0,-1) : n0;
+        // 两块板贴合时，中间共用的膜已在上一板出射时处理。
+        slab = {start:point,end:louver.exit,n,depth:dot(v,n),board:best.obj,
+          seen:best.surface ? r.slab.seen : []};
+      } else if (best.surface && !isBladePanel(best.obj)) {
+        slab = {...r.slab, seen:r.slab.seen.concat(best.obj)};
+      }
+      if (louver) recordLouver(louverStats, best.obj, louver);
       const evs = r.events.concat([{
         obj: best.obj, point: { x: point.x, y: point.y, ...((is3 || point.z !== undefined) ? { z: point.z || 0 } : {}) },
         depth: r.depth, brightness: r.brightness, S: r.S ? r.S.slice() : null,
         branch: children ? children.length : 0,
-        ...(children?.[0]?.louver ? { louver: children[0].louver } : {}),
+        // 即使出射弱到被下一步截断，也能区分入射功率和元件后的实际功率。
+        ...(children?.length===1 && (louver || best.obj.type==='polarizer' || best.obj.type==='circularPolarizer')
+          ? {afterPower:children[0].brightness} : {}),
+        ...(louver ? { louver } : {}),
         ...(best.film ? { film: best.film } : {}),
         ...(children?.[0]?.waveplate ? { waveplate: children[0].waveplate } : {}),
       }]);
@@ -3603,7 +3705,7 @@
         }
         emitted = true;
         queue.push({
-          path: [...r.path, point], origin: c.origin, dir: c.dir,
+          path: [...r.path, point], origin: c.origin, dir: c.dir, slab,
           wavelength: c.wavelength, brightness: c.brightness, bs: c.bs, bp: c.bp, S: c.S, depth: r.depth + 1,
           segS: [...r.segS, c.S],
           src: r.src, idx: r.idx,
@@ -3617,6 +3719,7 @@
        budget 一并返回，界面提示才不会读到另一份默认值。 */
     const truncated = queue.length - head;
     const result = { rays: out, rayCount: n, hits: hitLog, pruned, truncated, budget: maxRays };
+    if (louverStats.size) result.louverStats = louverStats;
     if (lcdSources.size) result.lcd = lcdAnalysis(lcdSources, out, maxDepth);
     return result;
   }
@@ -3636,12 +3739,17 @@
     return add(a1, mul(d1, t));
   }
 
+  // 命中事件的位置是入口。板内传播与板外出射段分开，保持事件、偏振和路径索引一一对应。
+  function segmentStart(ray, i) {
+    return ray.events?.[i-1]?.louver?.exit || ray.points[i];
+  }
+
   // 光线折线 → 可绘制的段（带单位方向）
   function raySegments(ray) {
     const pts = (ray && ray.points) || [];
     const out = [];
     for (let i = 0; i < pts.length - 1; i++) {
-      const p1 = pts[i], p2 = pts[i + 1];
+      const p1 = segmentStart(ray,i), p2 = pts[i + 1];
       const L = dist(p1, p2);
       if (!(L > 1e-9)) continue;
       out.push({
@@ -3671,7 +3779,7 @@
 
   function terminalSegmentOf(ray) {
     const n = ray.points.length;
-    const p1 = ray.points[n - 2], p2 = ray.points[n - 1];
+    const p1 = segmentStart(ray,n - 2), p2 = ray.points[n - 1];
     const L = dist(p1, p2);
     const dir = L > 1e-9 ? { x: (p2.x - p1.x) / L, y: (p2.y - p1.y) / L } : { x: 1, y: 0 };
     const escaped = !!ray.escaped;
@@ -3920,15 +4028,15 @@
     parabolaFrame, parabolaPoint, parabolaPoints, intersectParabola,
     arcFrame, arcPoint, arcPoints, intersectArcMirror,
     idealLensInteract, mirrorInteract, refractInteract, gratingInteract, beamSplitterInteract,
-    raySegments, terminalRays, computeImagePoints, computeObserved, classifyImage, lineIntersectionX, nearCircleHit,
+    segmentStart, raySegments, terminalRays, computeImagePoints, computeObserved, classifyImage, lineIntersectionX, nearCircleHit,
     toneMapColor, toneMapInto, gammaFast, intensityRamp, rayLinearColor,
     // 3D 扩展层
     frame3, P3, L3, D3, center2d, revAxis2d, axisCoords, intersect3, intersect3Rev, intersect3Prism,
     isPrism, sweepHalf, local2d, prismInteract3, proxy3, emit3, cross3,
-    lcdPolarizationAxis, lcdStokes, defaultWavelengthOf, louverCounts, coneFrame3,
+    lcdPolarizationAxis, lcdStokes, lcdProfile, lcdGain, defaultWavelengthOf, louverCounts, coneFrame3,
     panelFrame, panelPoint, lcdGrid, lcdRayVisible, controlResponse, filmFullAngle, windowWidthAt, windowOutline,
     REV_TYPES, REV_REFRACT, revInteract3, pathPolyline,
-    louverInteract, louverTau, louverHalfAngle, louverBounceCount, louverFrame, LOUVER_RHO,
+    louverInteract, louverTau, louverHalfAngle, louverBounceCount, louverFrame, wallSamples, LOUVER_RHO,
     louver1Interact, louver1Frame, aluminumIndex, louverReflection, waveplateResponse,
     /* 3D 下 interact 的 `this` 是临时代理壳，hit.obj 因此不等于场景里的元件。
        凡是要按元件反查命中记录的地方，先过一遍这个函数。 */

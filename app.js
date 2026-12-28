@@ -257,7 +257,7 @@
   };
   const GLASS_PATH = {
     k: 'glassPath', t: 'bool', label: '玻璃光路', realisticOnly: true,
-    tip: '玻璃内先折射再撞铝壁，计入两外表面的透射。关闭后沿用原几何。'
+    tip: '玻璃内先折射再撞铝壁，计入两外表面的透射。关闭后按未折射的方向逐层计算。'
   };
   const PANEL_TYPES = ['lcdSource', 'controlFilm', 'windowFilm'];
   const FILM_COMMON = [
@@ -276,7 +276,13 @@
     { k: 'samples', t: 'num', label: '每点方向数', min: 1, max: 512, integer: true, tip: '1–512。上限由追迹预算和点数共同决定。' },
     { k: 'spread', t: 'num', label: '上下张角(°)', min: 0, max: 179.8, tip: '沿屏高 U 的全角，0–179.8°' },
     { k: 'spreadH', t: 'num', label: '左右张角(°)', min: 0, max: 179.8, tip: '沿屏宽 V 的全角，0–179.8°，3D 生效' },
-    { k: 'brightness', t: 'num', label: '白场总亮度', min: 0, tip: '整屏白场相对功率，增加采样数不增大总能量' },
+    { k: 'brightness', t: 'num', label: '白场总亮度', min: 0, tip: '均匀模型的整屏白场相对功率。选择角度曲线后保持正视基准，斜向光按曲线衰减。' },
+    { k: 'angleModel', t:'select', label:'角度亮度', options:[
+      {v:'uniform',label:'均匀（原设置）'},{v:'cg247x',label:'IPS 参考 · CG247X'},
+      {v:'u2415b',label:'IPS 参考 · U2415b'},{v:'custom',label:'自定 45° 衰减'}
+    ],tip:'LCD 法线方向为 0°。亮度随发光方向变化，与人眼围绕主像的侧视角分开计算。' },
+    { k:'at45U',t:'num',label:'上下 45° (%)',min:.01,max:100,angularOnly:true,tip:'沿屏高 U，45° 白场亮度除以同一屏正视白场亮度，再乘 100。' },
+    { k:'at45V',t:'num',label:'左右 45° (%)',min:.01,max:100,angularOnly:true,tip:'沿屏宽 V，45° 白场亮度除以同一屏正视白场亮度，再乘 100。' },
     { k: 'wavelength', t: 'num', label: '波长(nm)', min: 380, max: 780, colorOnly: true },
     { k: 'polarization', t: 'select', label: '屏幕偏振', options: [
       { v: 's', label: '线偏振 s（沿宽 V）' }, { v: 'p', label: '线偏振 p（沿高 U）' },
@@ -312,7 +318,7 @@
     singleRay: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)', colorOnly: true }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
     pointSource: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'spread', t: 'num', min: 1, max: 360, step: 1, label: '发散角(°)' }, { k: 'rot', t: 'num', min: -360, max: 360, step: 1, label: '旋转角(°)' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
     angleSource: [{ k: 'rot', t: 'num', min: -360, max: 360, step: 1, label: '中心朝向(°)' }, { k: 'spread', t: 'num', min: 1, max: 360, step: 1, label: '上下张角(°)', tip: '元件平面内的总张角：2D 里看到的就是这张扇面，3D 里是椭圆锥的竖直半轴（＝上下张角的一半）。' }, { k: 'spreadH', t: 'num', min: 0, max: 360, step: 1, label: '左右张角(°)', tip: '垂直于元件平面的纵深总张角，只在 3D 里体现：它决定光锥在纵深方向张开多大。等于「上下张角」时是正圆锥；比它小是扁锥；0 则所有光线都落回元件平面，成为一层平光片。' }, { k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
-    beam: [{ k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)', colorOnly: true }, { k: 'emisAngle', t: 'num', min: 0, max: 180, step: 1, label: '发散角(°)', colorOnly: false }, { k: 'lambert', t: 'bool', label: 'Lambert 余弦' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
+    beam: [{ k:'mixCells', t:'bool', label:'百叶错位采样', tip:'场景中有百叶且光束不发散时，在每个采样区内错开起点，避免间距巧合导致所有光打在格内同一位置。关闭可恢复等距发射。' }, { k: 'brightness', t: 'num', min: 0.01, max: 2, step: 0.01, label: '亮度' }, { k: 'wavelength', t: 'num', min: 380, max: 700, step: 1, label: '波长(nm)', colorOnly: true }, { k: 'emisAngle', t: 'num', min: 0, max: 180, step: 1, label: '发散角(°)', colorOnly: false }, { k: 'lambert', t: 'bool', label: 'Lambert 余弦' }, { k: 'polarization', t: 'select', label: '偏振', options: POL_OPTIONS }, ...POL_EXTRA],
     idealLens: [{ k: 'focalLength', t: 'num', min: -500, max: 500, step: 1, label: '焦距 f' }],
     idealMirror: [{ k: 'focalLength', t: 'num', min: -500, max: 500, step: 1, label: '焦距 f' }],
     mirror: [
@@ -351,14 +357,17 @@
       WALL_MEDIUM, GLASS_PATH,
       { k: 'thickness', t: 'num', min: 0.01, max: 200, step: 0.01, label: '单层厚度' },
       { k: 'spacing', t: 'num', min: 0.01, max: 200, step: 0.01, label: '反光条间距' },
-      { k: 'azimuth', t: 'num', min: -90, max: 90, step: 1, label: '百叶方位(°)', tip: '两层一起绕板面法线转（即"沿 z 轴"转）：0° = 一层沿板长、一层沿纵深；45° = 两层对称斜跨板面（方口的对角线对着板长，透光窗放宽 √2 倍）；90° = 与 0° 等价（两层互换）。侧视里只有投影：方位居中时两族条都看得见，转到 0°/90° 时其中一族排进纵深里、只剩另一族。' },
+      { k: 'azimuth', t: 'num', min: -90, max: 90, step: 1, label: '百叶方位(°)', tip: '两层绕板面法线一起转。0° 时第一层沿板长排条，第二层沿纵深排条。45° 时两层都斜跨板面。' },
+      { k: 'shift1', t:'num', min:-1, max:1, step:.01, label:'第1层偏移(格)', tip:'以端点 p1 为基准，沿第一层的排条方向平移。半格填 0.5。' },
+      { k: 'shift2', t:'num', min:-1, max:1, step:.01, label:'第2层偏移(格)', tip:'以板中心为基准，沿第二层的排条方向平移。移动一格回到相同排列。' },
     ],
     louver1: [
       WALL_MEDIUM, GLASS_PATH,
       { k: 'thickness', t: 'num', min: 0.01, max: 200, step: 0.01, label: '单层厚度' },
       { k: 'spacing', t: 'num', min: 0.01, max: 200, step: 0.01, label: '反光条间距' },
       { k: 'blade', t: 'num', min: -80, max: 80, step: 1, label: '叶片倾角(°)', tip: '侧视方向的倾斜：叶片从板法线偏开这个角，剖面里直接看得见。0° = 叶片垂直于板面。' },
-      { k: 'azimuth', t: 'num', min: -90, max: 90, step: 1, label: '叶片方位(°)', tip: '绕板面法线转（即"沿 z 轴"转）：0° = 叶片沿板长方向排列，90° = 叶片沿纵深排列、侧视里完全不挡光。2D 看不出变化，切 3D 才见。' },
+      { k: 'azimuth', t: 'num', min: -90, max: 90, step: 1, label: '叶片方位(°)', tip: '排条方向在板内的转角。0° 沿板长，90° 沿纵深。' },
+      { k: 'shift1', t:'num', min:-1, max:1, step:.01, label:'排条偏移(格)', tip:'以 p1 为基准，沿叶片法向平移。移动半个间距填 0.5。' },
     ],
     blocker: [],
     circleBlocker: [],
@@ -1711,16 +1720,7 @@
     return Math.max(11, Math.min(20, 13 * (state.cam.scale || 1)));
   }
 
-  /* 正交百叶板：两片玻璃板贴合，每片里密排着垂直于板面的镜面条，两片的条方向正交。
-     2D 是侧视，只能看到「一层」的条：它们垂直于板面、沿板长方向排列 —— 画成梳齿。
-     另一层的条同样垂直板面，但沿纵深方向排列，侧视里正好投影成板中央的一条线，
-     所以画面读成「梳齿 + 中脊」，抬头看就知道是两个方向。
-
-     尺度问题必须直说：默认 t=3、p=0.3 相对几十上百的板长仍是小的，
-     按真实尺寸画什么也看不见。所以厚度取最小可视宽度、条数封顶后按视觉间距摊开，
-     是**示意**画法；真实数值始终在右侧面板与悬停标签里。
-     悬停/选中时在板端标出 0 次反射那一档的窗口半角 atan(间距/厚度)，
-     免得用户以为画的就是真实密度。 */
+  /* 百叶在纵深为零处的截面。反光条只抽样显示，两层分别位于板线的两侧。 */
   function drawLouver(obj, hl) {
     const A = w2s(obj.p1), B = w2s(obj.p2);
     const s = state.cam.scale;
@@ -1731,7 +1731,7 @@
     const th = Math.abs(obj.thickness ?? 3);
     const sp = Math.max(1e-9, Math.abs(obj.spacing ?? 0.3));
 
-    const halfPx = Math.max(3, Math.min(13, th * s));     // 单层厚度的可视半宽
+    const halfPx = Math.max(5, th * s);     // 每层各占一半，微尺度时只放大厚度
     const pA1 = { x: A.x + nx * halfPx, y: A.y + ny * halfPx };
     const pB1 = { x: B.x + nx * halfPx, y: B.y + ny * halfPx };
     const pA2 = { x: A.x - nx * halfPx, y: A.y - ny * halfPx };
@@ -1753,36 +1753,29 @@
     ctx.moveTo(pA2.x, pA2.y); ctx.lineTo(pB2.x, pB2.y);
     ctx.stroke();
 
-    /* 两族镜面条。方位角 ψ 不改变"条垂直于板面"这件事，只改变它们在侧视里的
-       **投影间距**：第 1 族的法线在板长方向投影 |cosψ|，第 2 族是 |sinψ|，
-       所以可见间距分别变成 间距/|cosψ|、间距/|sinψ|。
-       转到 0° / 90° 时有一族的投影落到 0 —— 它整族排进了纵深，侧视里退化成一叠
-       与画面平行的平面（等于把板切成无数层），只能用板中央一条虚线示意。 */
+    // 侧视取纵深为零的剖面。上、下两层分别从中央接触面延伸到各自的外表面。
     const psi = (obj.azimuth ?? 45) * Math.PI / 180;
-    const proj1 = Math.abs(Math.cos(psi)), proj2 = Math.abs(Math.sin(psi));
-    const famN = (proj) => (proj < 0.04 ? 0
-      : Math.max(1, Math.min(48, Math.round(L / Math.max(1e-6, (sp / proj) * s)))));
-    const n1 = famN(proj1), n2 = famN(proj2);
-    const comb = (n, color, dash, phase) => {
-      if (!n) return;
+    const comb = (proj, base, shift, side, color, dash) => {
+      if (Math.abs(proj)<1e-9) return false;
+      const pitch=sp*s/Math.abs(proj);
+      const samples=O.wallSamples(0,L,base+(shift||0)*sp*s/proj,pitch,48);
+      if (!samples.length) return true;
       ctx.save();
       ctx.strokeStyle = hl || color;
       ctx.lineWidth = W_MIRROR;
       if (dash) ctx.setLineDash(dash);
       ctx.beginPath();
-      // 不画在两端（那会和板面棱线重合），从半格开始、留半格结束
-      for (let i = 0; i < n; i++) {
-        const t = (i + 0.5 + phase) / n;
-        const cx = A.x + (B.x - A.x) * t, cy = A.y + (B.y - A.y) * t;
-        ctx.moveTo(cx + nx * halfPx * 0.92, cy + ny * halfPx * 0.92);
-        ctx.lineTo(cx - nx * halfPx * 0.92, cy - ny * halfPx * 0.92);
+      for (const d of samples) {
+        const cx = A.x+ux*d, cy = A.y+uy*d;
+        ctx.moveTo(cx,cy);
+        ctx.lineTo(cx+nx*halfPx*side,cy+ny*halfPx*side);
       }
       ctx.stroke();
       ctx.restore();
+      return true;
     };
-    // 第 1 族实线（镜面色）、第 2 族虚线（青色）—— 两族交错才读得出"两组正交"
-    comb(n1, T().mirror, null, 0);
-    comb(n2, T().teal, [5, 4], 0.5);
+    const n1=comb(Math.cos(psi),0,obj.shift1,1,T().mirror,null);
+    const n2=comb(-Math.sin(psi),L/2,obj.shift2,-1,T().teal,[5,4]);
     if (!n1 || !n2) {
       // 有一族排进了纵深：侧视里它把板切成无数层，只留一条中线示意
       ctx.save();
@@ -1990,7 +1983,7 @@
     const cosP = Math.cos(psi);
     const vis = Math.abs(cosP);                 // 板面内方向在侧视里的投影系数
 
-    const halfPx = Math.max(3, Math.min(13, th * s));
+    const halfPx = Math.max(2.5, th * s / 2);
     const pA1 = { x: A.x + nx * halfPx, y: A.y + ny * halfPx };
     const pB1 = { x: B.x + nx * halfPx, y: B.y + ny * halfPx };
     const pA2 = { x: A.x - nx * halfPx, y: A.y - ny * halfPx };
@@ -2012,23 +2005,22 @@
     ctx.moveTo(pA2.x, pA2.y); ctx.lineTo(pB2.x, pB2.y);
     ctx.stroke();
 
-    // 叶片：真实条数可能上百，封顶后按视觉间距摊开（同正交百叶的取舍）
-    const shift = halfPx * Math.tan(beta) * vis;         // 叶片两端沿板长方向的相对偏移
-    const spVis = sp / Math.max(1e-3, vis);              // 投影后的可见间距
-    const nSlatRaw = Math.round(L / Math.max(1e-6, spVis * s));
-    if (vis > 0.04 && nSlatRaw >= 1) {
-      const nSlat = Math.max(1, Math.min(48, nSlatRaw));
-      ctx.strokeStyle = hl || T().mirror;
-      ctx.lineWidth = W_MIRROR;
+    // 板面上的排条周期为法向间距除以 cosβ。截面再投影到 p1→p2。
+    if (vis>1e-8) {
+      const pitch=sp*s/(vis*Math.abs(Math.cos(beta)));
+      const anchor=(obj.shift1||0)*pitch*Math.sign(cosP);
+      // 入射端位置按真实格距，倾斜段只在可视板厚内绘制。
+      const slant=2*halfPx*Math.tan(beta)/cosP;
+      const slots=O.wallSamples(Math.min(0,-slant),Math.max(L,L-slant),anchor,pitch,48);
+      ctx.strokeStyle=hl || T().mirror;
+      ctx.lineWidth=W_MIRROR;
       ctx.beginPath();
-      for (let i = 0; i <= nSlat; i++) {
-        const t = i / nSlat;
-        const cx = A.x + (B.x - A.x) * t, cy = A.y + (B.y - A.y) * t;
-        // 一端贴前面、一端贴后面，沿板长错开 shift（β=0 时就是垂直板面的直条）
-        const ax = cx - ux * shift + nx * halfPx * 0.92, ay = cy - uy * shift + ny * halfPx * 0.92;
-        const bx = cx + ux * shift - nx * halfPx * 0.92, by = cy + uy * shift - ny * halfPx * 0.92;
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(bx, by);
+      for (const x of slots) {
+        const x1=Math.min(L,Math.max(0,x)), x2=Math.min(L,Math.max(0,x+slant));
+        const y1=slant ? halfPx*(1-2*(x1-x)/slant) : halfPx;
+        const y2=slant ? halfPx*(1-2*(x2-x)/slant) : -halfPx;
+        ctx.moveTo(A.x+ux*x1+nx*y1,A.y+uy*x1+ny*y1);
+        ctx.lineTo(A.x+ux*x2+nx*y2,A.y+uy*x2+ny*y2);
       }
       ctx.stroke();
     }
@@ -2039,7 +2031,7 @@
       const aDeg = Math.round((obj.azimuth ?? 0) * 10) / 10;
       let txt = '叶片 ' + bDeg + '°';
       if (Math.abs(aDeg) > 0.05) txt += ' / 方位 ' + aDeg + '°';
-      if (vis <= 0.04) txt += '（沿纵深，侧视不挡光）';
+      if (vis <= 0.04 && Math.abs(bDeg)<0.05) txt += '（直壁沿纵深排列）';
       ctx.save();
       ctx.fillStyle = hl;
       ctx.font = clampFont() + 'px Arial, sans-serif';
@@ -2721,7 +2713,9 @@
         const part = { S, brightness:S?.[0] ?? ray.brightness, b0:ray.b0, wavelength:ray.wavelength };
         const rel = O.relBrightness(part);
         if (!(rel>0) || rel < settings.cutoff) continue;
-        const ab = V ? raySeg3(V,pts[i],pts[i+1],lim) : [w2s(pts[i]),w2s(pts[i+1])];
+        const start = O.segmentStart(ray,i);
+        if (i && start!==pts[i] && O.vec.dist(start,pts[i+1]) < 1e-9) continue;
+        const ab = V ? raySeg3(V,start,pts[i+1],lim) : [w2s(start),w2s(pts[i+1])];
         if (!ab) continue;
         if (event && seen) seen.add(event);
         visible = true;
@@ -2803,6 +2797,79 @@
     if (h && h.tagName && String(h.tagName).toLowerCase() === 'h3') h.style.display = v ? '' : 'none';
   }
 
+  // 反射计数来自 trace 的入射事件，不依赖绘制了多少条线或后续分成几路。
+  function updateLouverStats(result) {
+    const o=state.selected;
+    if (!o || (o.type!=='louver' && o.type!=='louver1') || isEyeView()) return;
+    const box=document.getElementById('louverStats');
+    if (!box || (box.source===result && box.board===o)) return;
+    box.source=result; box.board=o;
+    const s=result?.louverStats?.get(o);
+    if (!s) {
+      box.textContent=result?.truncated ? '光线预算已用尽，暂未追到这块板。' : '暂无光线进入这块板。';
+      return;
+    }
+    const group=(key,label,color)=>{
+      const n=s[key], v=100*n/s.total;
+      return '<button type="button" class="lv-count" data-count="'+key+'"'+(n?'':' disabled')
+        +' title="查看一条'+label+'光路"><span>'+label+'</span><span class="lv-track"><i style="width:'+v
+        +'%;background:var(--'+color+')"></i></span><b>'+n+'</b><small>'+v.toFixed(1)+'%</small></button>';
+    };
+    const hist=[...s.histogram].sort((a,b)=>a[0]-b[0]);
+    const more=box.querySelector?.('details')?.open;
+    box.innerHTML='<div class="lv-head"><b>入射 '+s.total+' 条</b><span>最多 '+s.max+' 次反射</span></div>'
+      + group('zero','零反射','accent')+group('one','一次','warn')+group('many','两次以上','ok')
+      + (o.type==='louver' ? '<div class="lv-sub">按出射方向分组</div>'
+        + group('main','主像方向','ok')+group('ghost','鬼像方向','warn')+group('even','原方向','accent')
+        : (s.returned ? group('returned','折返','warn'):'')+(s.trapped ? group('trapped','全反射','danger'):''))
+      + '<details'+(more?' open':'')+'><summary>各次数明细 · 点选任一行查看光路</summary>'
+      + '<div>'+hist.map(([k,n])=>'<button type="button" data-bounces="'+k+'" title="查看反射 '+k+' 次的光路">'+k+' 次 <b>'+n+' 条</b></button>').join('')+'</div></details>'
+      + (result.truncated?'<div class="lv-alert">已达追迹预算，仅统计已到达的光线。</div>':'')
+      + '<div class="lv-note">按入射条数统计，不代表亮度。板上条纹为抽样示意。</div>';
+    box.onclick=e=>{
+      const button=e.target.closest?.('[data-count],[data-bounces]');
+      if (!button || button.disabled) return;
+      const sample=s.sample[button.dataset.count], count=Number(button.dataset.bounces);
+      const i=result.rays.findIndex(r=>r.events.some(ev=>ev.obj===o && ev.louver &&
+        (sample ? ev.louver===sample : ev.louver.layers.reduce((n,l)=>n+l.count,0)===count)));
+      if (i<0) {
+        button.title='光路未追完，可提高追迹预算后再查看。';
+        box.querySelector('.lv-note').textContent=button.title;
+        return;
+      }
+      setTool('rayProbe'); selectRay(i);
+      const panel=document.getElementById('right');
+      if (panel) panel.scrollTop=0;
+    };
+  }
+
+  function layerSection(layer) {
+    const s=layer.section;
+    if (!s) return '';
+    const k=layer.count, value=x=>+x.toFixed(4);
+    let html='<div class="lv-section"><div>第'+layer.index+'层 · '+k+' 次'
+      +' <span>厚 '+value(s.t)+' / 间距 '+value(s.p)+'</span></div>';
+    if (k<=64) {
+      const pt=(z,y)=>value(10+200*z)+','+value(56-46*y);
+      const path=[pt(0,s.start)];
+      let dots='';
+      for(let i=0;i<k;i++){
+        const z=s.first+Math.floor(i/2)*(s.oddStep+s.evenStep)+(i%2?s.oddStep:0);
+        path.push(pt(z,i%2?0:1));
+        if(k<28) dots+='<circle cx="'+value(10+200*z)+'" cy="'+(i%2?56:10)+'" r="2.3" fill="var(--warn)"/>';
+      }
+      path.push(pt(s.back?0:1,s.end));
+      html+='<svg viewBox="0 0 220 66" role="img" aria-label="第'+layer.index+'层通道剖面，反射'+k+'次">'
+        +'<path d="M10 10H210 M10 56H210" stroke="var(--muted)" stroke-width="2"/>'
+        +'<path d="M10 10V56 M210 10V56" stroke="var(--muted)" stroke-dasharray="2 3"/>'
+        +'<polyline points="'+path.join(' ')+'" stroke="var(--accent)" stroke-width="1.8" fill="none"/>'+dots
+        +'<circle cx="10" cy="'+value(56-46*s.start)+'" r="3" fill="var(--accent)"/>'
+        +'<circle cx="'+(s.back?10:210)+'" cy="'+value(56-46*s.end)+'" r="3" fill="var(--ok)"/></svg>';
+    } else html+='<div>反射过密，省略折线。</div>';
+    const first=k?'首撞深度 '+value(s.t*s.first):'未碰壁';
+    return html+'<small>'+first+(s.back?' · 从入口折返':'')+'</small></div>';
+  }
+
   function wallReading(layer, j) {
     const { S } = O.louverReflection(layer, j);
     const unit = S[0] > 0 ? S.slice(1).map(v => (v / S[0]).toFixed(3)).join(' / ') : '—';
@@ -2826,7 +2893,15 @@
     const count = layers.reduce((sum, l) => sum + l.count, 0);
     const perLayer = layers.map(l => '第' + l.index + '层 ' + l.count).join(' → ');
     let html = '<div class="evm"><b>反射 ' + count + ' 次</b>' + (layers.length > 1 ? ' · ' + perLayer : '') + '</div>';
+    const odds=layers.filter(l=>l.count%2).length;
+    if (layers.length===2) html+='<div class="evm">'+['原方向（两层均偶数次）','鬼像方向（一奇一偶）','主像方向（两层均奇数次）'][odds]+'</div>';
+    if (ev.louver.trapped) html+='<div class="evm">到达端面时发生全反射，后续回光未追踪。</div>';
+    if (Number.isFinite(ev.louver.angle)) {
+      html+='<div class="evm">入射角 '+ev.louver.angle.toFixed(2)+'° · 板内角 '+ev.louver.inside.toFixed(2)+'°</div>'
+        +'<div class="evm">横向为层深，纵向为距壁位置，分别缩放。蓝点进入，绿点到达端面。</div>';
+    }
     layers.forEach((layer, k) => {
+      html+=layerSection(layer);
       if (!layer.rs || !layer.count) return;  // 直通或理想模式
       const { rs, rp } = layer;
       const phase = Math.atan2(rs.im * rp.re - rs.re * rp.im, rs.re * rp.re + rs.im * rp.im) * 180 / Math.PI;
@@ -2861,7 +2936,7 @@
     const evs = r.events || [];
     // 无损波片即使亮度相等，改波长或切换模型也会改变偏振读数。
     const key = JSON.stringify([sel.index, sel.src, sel.idx, r.brightness, r.wavelength, r.S,
-      evs.map(ev => [ev.S, ev.waveplate, ev.louver, ev.film])]);
+      evs.map(ev => [ev.S, ev.waveplate, ev.louver, ev.film, ev.afterPower])]);
     if (key === rayPanelKey && el.innerHTML) return;
 
     const b0 = r.b0 > 0 ? r.b0 : r.brightness;
@@ -2886,14 +2961,22 @@
       evs.forEach((ev, i) => {
         const ps = polSummary(ev.S);
         const relEv = b0 > 0 ? Math.max(0, Math.min(1, ev.brightness / b0)) : 0;
-        const brTxt = ev.branch > 1 ? `分出 ${ev.branch} 支` : (ev.branch === 0 ? '终止' : '继续传播');
+        const cut = i===evs.length-1 && !r.escaped && ev.afterPower!==undefined;
+        const brTxt = cut ? '低于追迹阈值' : ev.branch > 1 ? `分出 ${ev.branch} 支` : (ev.branch === 0 ? '终止' : '继续传播');
+        let power = '';
+        if (Number.isFinite(ev.afterPower) && ev.brightness>0 && b0>0) {
+          const pct = x => x>0 && x<.00005 ? '&lt;0.01%' : (100*x).toFixed(2)+'%';
+          const label = ev.louver ? '本板出射' : '本片透过';
+          power = '<div class="evm ray-energy">'+label+' <b>'+pct(ev.afterPower/ev.brightness)+'</b> · 占源头 '
+            +pct(ev.afterPower/b0)+'</div>';
+        }
         html += `<div class="ray-ev" data-ev="${i}" title="点击选中该元件">`
           + `<div class="evh"><span class="evno">${i + 1}</span><b>${escHtml(objLabel(ev.obj))}</b>`
           + `<span class="evb">${brTxt}</span></div>`
           + `<div class="evm">命中点 <b>${escHtml(fmtPoint(ev.point))}</b>`
           + ` · 入射亮度 <b>${(ev.brightness || 0).toFixed(4)}</b>（${(relEv * 100).toFixed(1)}%）</div>`
           + `<div class="evm">入射偏振 <span class="poldot" style="background:rgb(${ps.rgb.join(',')})"></span>${escHtml(ps.text)}</div>`
-          + rayOpticsDetails(ev, i)
+          + power + rayOpticsDetails(ev, i)
           + `</div>`;
       });
       html += '</div>';
@@ -2903,7 +2986,7 @@
     html += `<div class="pgroup">光线信息</div>`;
     html += `<div class="ray-kv"><span>光源</span><span>${escHtml(srcName)}（第 ${r.src + 1} 个，第 ${r.idx + 1} 条）</span></div>`;
     html += `<div class="ray-kv"><span>出射亮度</span><span>${b0.toFixed(4)}</span></div>`;
-    html += `<div class="ray-kv"><span>当前亮度</span><span>${r.brightness.toFixed(4)}（${(rel * 100).toFixed(1)}%）</span></div>`;
+    html += `<div class="ray-kv"><span>${r.escaped ? '当前亮度' : '终止前亮度'}</span><span>${r.brightness.toFixed(4)}（${(rel * 100).toFixed(1)}%）</span></div>`;
     html += `<div class="ray-kv"><span>波长</span><span>${r.wavelength !== undefined ? r.wavelength + ' nm' : '—'}</span></div>`;
     html += `<div class="ray-kv"><span>路径</span><span>${nSeg} 段 · 经过 ${evs.length} 个元件</span></div>`;
     html += `<div class="ray-kv"><span>终点</span><span>${escHtml(endText)}</span></div>`;
@@ -2978,7 +3061,7 @@
       const pts = r.points || [];
       const segs = [];
       for (let k = 0; k + 1 < pts.length; k++) {
-        const sg = raySeg3(V, pts[k], pts[k + 1], lim);
+        const sg = raySeg3(V, O.segmentStart(r,k), pts[k + 1], lim);
         if (sg) segs.push(sg);
       }
       if (!segs.length) return;
@@ -3001,21 +3084,26 @@
       return;
     }
     const pts = rayPts(r).map(w2s);
+    const traceSelection = () => {
+      ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) {
+        const exit = r.events?.[i-2]?.louver?.exit;
+        if (exit) { const a = w2s(exit); ctx.moveTo(a.x,a.y); }
+        ctx.lineTo(pts[i].x, pts[i].y);
+      }
+      ctx.stroke();
+    };
     if (pts.length < 2) return;
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.globalAlpha = 0.38;
     ctx.strokeStyle = T().select;
     ctx.lineWidth = 8;
-    ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.stroke();
+    traceSelection();
     ctx.globalAlpha = 1;
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.stroke();
+    traceSelection();
     drawRayEventMarks(r.events || [], w2s);
     ctx.restore();
   }
@@ -3116,7 +3204,7 @@
   function rayPts(ray) {
     const pts = ray.points || [];
     if (!ray.escaped || pts.length < 2) return pts;
-    const p0 = pts[pts.length - 2], p1 = pts[pts.length - 1];
+    const p0 = O.segmentStart(ray,pts.length - 2), p1 = pts[pts.length - 1];
     const dx = p1.x - p0.x, dy = p1.y - p0.y;
     const l = Math.hypot(dx, dy);
     if (!(l > 1e-9)) return pts;
@@ -3606,6 +3694,7 @@
     const res = trace3Res;
     updateLCDDock(res);
     lastResult = res;
+    updateLouverStats(res);
     updateCutoffNote();
     updateBudgetNote(res);
     renderRayPanel();
@@ -3784,6 +3873,7 @@
     lastResult = O.trace({ objects: state.objects, settings: state.settings, scope: state.scope });
     updateCutoffNote();
     updateBudgetNote(lastResult);
+    updateLouverStats(lastResult);
     renderRayPanel();
 
     const viewMode = state.settings.mode || 'rays';
@@ -4032,6 +4122,83 @@
     }
   }
 
+  // 二维图读取与追迹相同的方向响应。横纵坐标是相对板面法线的两个投影角，
+  // 方向旋转时只转控光轴，保持板的 U/V 坐标固定。
+  function filmSurface(box,o) {
+    if (typeof ImageData==='undefined') return ()=>{};
+    const more=document.createElement('details');
+    more.id='filmSurface';
+    more.innerHTML='<summary>双向透光图 · 局部 U / V 角度</summary>'
+      +'<canvas width="576" height="392" tabindex="0" aria-label="双向透光估算图，可用方向键移动取样点"></canvas>'
+      +'<output></output><div class="phint">水平 U 沿 p1 到 p2，竖直 V 沿纵深。颜色强调低透过率，移动指针或按方向键读数。斜入射为模型估算。</div>';
+    box.appendChild(more);
+    const canvas=more.querySelector('canvas'), read=more.querySelector('output'), c=canvas.getContext('2d');
+    const grid=document.createElement('canvas');
+    grid.width=grid.height=161;
+    const gc=grid.getContext('2d');
+    let angleU=0,angleV=0,key,local;
+    function color(t) {
+      const a=Math.log1p(99*t)/Math.log(100);
+      const stops=[[9,17,34],[18,52,106],[18,133,154],[84,202,151],[255,230,121]];
+      const i=Math.min(3,Math.floor(a*4)), u=a*4-i;
+      return stops[i].map((x,j)=>Math.round(x+(stops[i+1][j]-x)*u));
+    }
+    function value(u,v) {
+      return O.controlResponse(local,{x:Math.tan(u*Math.PI/180),y:-1,z:Math.tan(v*Math.PI/180)}).transmission;
+    }
+    function refresh() {
+      if (!more.open || !c || !gc) return;
+      const id=[o.axis,o.viewAngle,o.bias,o.filmIndex,o.peak,o.realTransmission].join('/');
+      if (key!==id) {
+        key=id;
+        local={...o,p1:{x:0,y:0},p2:{x:1,y:0}};
+        const img=new ImageData(161,161);
+        for (let y=0;y<=160;y++) for (let x=0;x<=160;x++) {
+          const i=4*(y*161+x);
+          img.data.set(color(value(x-80,80-y)),i);img.data[i+3]=255;
+        }
+        gc.putImageData(img,0,0);
+      }
+      c.save(); c.scale(2,2);
+      c.fillStyle='#101b29';c.fillRect(0,0,288,196);c.drawImage(grid,36,12,161,161);
+      c.font='10px sans-serif'; c.fillStyle='#c2d6e7';
+      for (const a of [-80,-40,0,40,80]) {
+        c.textAlign='right'; c.fillText(a+'°',30,96-a);
+        c.textAlign='center'; c.fillText(a+'°',116+a,188);
+        c.fillStyle='rgba(220,244,255,.22)';
+        c.fillRect(36,92-a,161,.6); c.fillRect(116+a,12,.6,161);c.fillStyle='#c2d6e7';
+      }
+      c.textAlign='left';
+      c.fillText('U',214,188);c.fillText('V',5,10);
+      for (let j=0;j<158;j++) {
+        c.fillStyle='rgb('+color((Math.pow(100,1-j/157)-1)/99).join(',')+')';c.fillRect(226,14+j,11,1);
+      }
+      c.fillStyle='#d7e2ef';
+      for (const percent of [100,30,10,3,1,0]) {
+        const y=171-157*Math.log1p(.99*percent)/Math.log(100);
+        c.fillText(percent+'%',242,y+3);
+      }
+      c.beginPath();c.arc(116.5+angleU,92.5-angleV,4,0,2*Math.PI);
+      c.lineWidth=3;c.strokeStyle='#101b29';c.stroke();c.lineWidth=1.3;c.strokeStyle='#fff';c.stroke();c.restore();
+      read.textContent='U '+angleU+'°  ·  V '+angleV+'°  ·  透过率 '+(100*value(angleU,angleV)).toFixed(2)+'%';
+    }
+    const clamp=a=>Math.round(Math.min(80,Math.max(-80,a)));
+    canvas.onpointermove=canvas.onpointerdown=e=>{
+      const r=canvas.getBoundingClientRect();
+      angleU=clamp((e.clientX-r.left)*288/r.width-116.5);
+      angleV=clamp(92.5-(e.clientY-r.top)*196/r.height);
+      refresh();
+    };
+    canvas.onkeydown=e=>{
+      const d={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];
+      if (!d) return;
+      e.preventDefault();e.stopPropagation();
+      angleU=clamp(angleU+d[0]);angleV=clamp(angleV+d[1]);refresh();
+    };
+    more.ontoggle=refresh;
+    return refresh;
+  }
+
   function controlCurve(panel, o) {
     const box = document.createElement('div'); box.id = 'filmChart';
     const plot = document.createElement('canvas');
@@ -4047,10 +4214,12 @@
     };
     box.appendChild(plot); box.appendChild(note);
     if (o.realTransmission) box.appendChild(ref);
+    const refreshSurface=filmSurface(box,o);
     panel.appendChild(box);
     // 固定膜的局部坐标，以便在 2D、3D 和人眼页读到同一截面。
     let last;
     box.refresh = () => {
+      refreshSurface();
       const key = [o.viewAngle, o.bias, o.peak, o.filmIndex, o.realTransmission].join('/');
       if (key === last) return;
       last = key;
@@ -4099,10 +4268,18 @@
       }
       note.textContent = '沿 p1→p2 为屏高 U，纵深为屏宽 V。2D 取中剖面，3D 开启立体光源后取整屏。图片铺满屏幕，缩略像素随场景保存。图片颜色仅作标识，追迹使用设置的波长。';
       if (o.pattern === 'image' && !o.image) note.textContent = '请导入图片。未导入时显示白场。' + note.textContent;
+      const profile=O.lcdProfile(o);
+      if (profile) {
+        const a=Math.SQRT1_2;
+        note.textContent+=(o.angleModel==='custom'
+          ? '按屏幕自身的上下、左右 45° 亮度保留率拟合。示例，正视 800 尼特、侧视 400 尼特，填 50。'
+          : 'IPS 样屏参考，45° 时上下约 '+(100*O.lcdGain(profile,a,0)).toFixed(1)+'%，左右约 '+(100*O.lcdGain(profile,0,a)).toFixed(1)+'%。两轴实测拟合范围 ±60°，斜向和范围外为估算。')
+          +' 角度相对 LCD 法线，与人眼绕像心的角度不同。';
+      }
     } else if (o.type === 'controlFilm') {
       controlCurve(panel, o);
       note.textContent = '0° 沿膜高 U 限角，90° 沿膜宽 V 限角。' + (o.realTransmission
-        ? '参考 3M 专利 US11947135B2 表 5A、5B 的市售样片 CE2。全视角按峰值的 5% 标定，角外有漏光。0°、±30° 和两侧 35°–80° 均值来自实测，其余为拟合。调整视角或偏角会缩放、移动曲线。'
+        ? '参考 3M 专利 US11947135B2 表 5A、5B 的 CE2 样片。原始 0°、±30° 和两侧 35°–80° 均值来自测量，其余为拟合。全视角按峰值的 5% 标定，改视角或偏角会缩放或移动曲线，角外仍有漏光。'
         : '理想模式，两侧截止角外为零。勾选「实际透光」查看侧向漏光。');
     } else {
       note.textContent = 'U 沿 p1→p2，V 沿纵深。两个偏移量均从膜中心算起。透明窗口超出膜的部分裁掉，膜外可绕行。2D 虚线为 V=0 剖面透光段。';
@@ -4134,6 +4311,13 @@
     tag.textContent = catName; title.appendChild(tag);
     panel.appendChild(title);
 
+    const bladeBoard = o.type==='louver' || o.type==='louver1';
+    if (bladeBoard && !isEyeView()) {
+      const stats=document.createElement('section');
+      stats.id='louverStats';
+      panel.appendChild(stats);
+      updateLouverStats(lastResult);
+    }
     // ---- 对象：名称 / 锁定 ----
     const gObj = document.createElement('div'); gObj.className = 'pgroup'; gObj.textContent = '对象'; panel.appendChild(gObj);
     {
@@ -4287,17 +4471,20 @@
     }
 
     // ---- 光学参数 ----
+    // 常调的深度、间距和偏移紧随统计，几何和姿态参数仍可在下方编辑。
+    const opticalPanel=bladeBoard && document.createDocumentFragment ? document.createDocumentFragment() : panel;
     const fields = SCHEMA[o.type] || [];
     const visible = fields.filter(f =>
       !(f.k === 'endWidth' && o.shape !== 'trapezoid') &&
       !(o.type === 'lcdSource' && f.k === 'polHand' && o.polarization !== 'circular') &&
       !(o.type === 'lcdSource' && f.k === 'polAngle' && !['s', 'p', 'linear'].includes(o.polarization)) &&
       !(f.csvOnly && !o.customBrightness) &&
+      !(f.angularOnly && o.angleModel!=='custom') &&
       !(f.realisticOnly && !state.settings.polRealistic) &&
       !(f.metalOnly && ((o.refIndex || 0) > 1)) &&
       f.t !== 'readonly');
     if (visible.length) {
-      const g = document.createElement('div'); g.className = 'pgroup'; g.textContent = '光学参数'; panel.appendChild(g);
+      const g = document.createElement('div'); g.className = 'pgroup'; g.textContent = '光学参数'; opticalPanel.appendChild(g);
       for (const f of visible) {
         const row = document.createElement('div'); row.className = 'prow';
         const lab = document.createElement('label'); lab.textContent = f.k === 'peak' && o.realTransmission ? '样片透过倍率' : f.label;
@@ -4345,6 +4532,7 @@
             sel.appendChild(op);
           }
           sel.value = o[f.k] ?? (f.options && f.options[0] && f.options[0].v);
+          if (f.k==='angleModel') { sel.id='lcdAngleModel'; lab.htmlFor=sel.id; }
           if (o.locked) sel.disabled = true;
           sel.onchange = () => {
             o[f.k] = sel.value; pushHistory('opt:' + f.k);
@@ -4363,7 +4551,7 @@
           errEl = document.createElement('div');
           errEl.className = 'errbox'; errEl.style.display = 'none';
           inp.oninput = () => {
-            const limit = PANEL_TYPES.includes(o.type) ? v =>
+            const limit = (bladeBoard || PANEL_TYPES.includes(o.type)) ? v =>
               Math.max(f.min ?? -Infinity, Math.min(f.max ?? Infinity, f.integer ? Math.round(v) : v)) : null;
             const ok = applyNumInput(o, f.k, inp.value, mul, limit);
             inp.classList.toggle('bad', !ok);
@@ -4372,16 +4560,19 @@
             errEl.textContent = ok ? '' : errText(o, f.k);
             if (ok) { pushHistory('opt:' + f.k); render(); }
           };
-          if (PANEL_TYPES.includes(o.type)) inp.onchange = () => {
+          if (bladeBoard) { inp.id='lv-'+f.k; lab.htmlFor=inp.id; }
+          if (f.angularOnly) { inp.id='lcd-'+f.k; lab.htmlFor=inp.id; }
+          if (bladeBoard || PANEL_TYPES.includes(o.type)) inp.onchange = () => {
             if (exprSrc(o, f.k) === null && !o.error) inp.value = fmtNum(o[f.k]);
           };
           row.appendChild(inp);
         }
-        panel.appendChild(row);
-        if (errEl) panel.appendChild(errEl);
+        opticalPanel.appendChild(row);
+        if (errEl) opticalPanel.appendChild(errEl);
       }
     }
 
+    if (opticalPanel!==panel) panel.insertBefore(opticalPanel,panel.querySelector('.pgroup'));
     if (PANEL_TYPES.includes(o.type)) panelHelp(panel, o);
 
     // ---- 参数曲线分段（paramMirror / paramGlass）----
@@ -4399,14 +4590,14 @@
         ? '零级单轴波片近似。相位差为设计波长下的正入射值，实际延迟还取决于光线波长、入射角和方位。用光线探测器查看逐条延迟。'
         : o.glassPath
           ? '两外表面按空气与玻璃计算折射和透射。每次撞铝壁都更新功率和偏振。忽略外表面回光，正交板按薄板近似，忽略板内出口横移。'
-          : '按原几何计算撞壁次数，壁前介质 n 只影响铝层反射。光先进入玻璃时请开启「玻璃光路」。';
+          : '按未折射的方向计算反射次数，壁前介质 n 只影响铝层反射。光先进入玻璃时请开启「玻璃光路」。';
       panel.appendChild(tip);
     }
     if (o.type === 'louver') {
       const tip = document.createElement('div');
       tip.className = 'phint';
-      tip.textContent = '每层的有效反射深度填「单层厚度」，不要填整板或保护玻璃总厚。深度与间距之比决定各角度的撞壁次数。'
-        + '两层均奇次反射形成主像，仅一层奇次产生鬼像，双偶归直通。方位 45° 时，沿其中一族管壁传播的中心光无法在该层反射。'
+      tip.textContent = '每层的有效反射深度填「单层厚度」，不要填整板或保护玻璃总厚。入射角、入射位置和厚度与间距之比共同决定反射次数。第二层接收第一层的横移。'
+        + '两层均奇次反射形成主像，仅一层奇次产生鬼像，双偶回到原方向，也可能经过多次反射。两层排条分别以 p1 和板中心为基准。方位 45° 时，沿其中一族管壁传播的中心光无法在该层反射。'
         + '整屏还包含其他方向，侧视亮度依赖实际几何、眼距和口径。板端标的是侧视零反射窗口半角。';
       panel.appendChild(tip);
     }
@@ -4416,15 +4607,9 @@
     if (o.type === 'louver1') {
       const tip = document.createElement('div');
       tip.className = 'phint';
-      tip.textContent = '正交百叶的其中一层，叶片姿态可调。'
-        + '「叶片倾角」是侧视方向上能看到的那一倾：叶片从垂直板面倒开，'
-        + '透光窗（和板后镜像实像的位置）整体偏到一侧，倾多少度窗就偏多少度。'
-        + '「叶片方位」是绕板面法线转，也就是把叶片从沿板长一排倒向沿纵深一排——'
-        + '侧视里完全看不出变化（0° 时等价于正交百叶的单层），'
-        + '转得越多投影间距越大、越不挡光，90° 时侧视里等于透明，要切到 3D 才见得着。'
-        + (state.settings.polRealistic ? '每次反射都更新偏振和功率，' : '每次反射的功率乘以 0.96，')
-        + '从入射面拐出去的算被挡回。方位不为 0 时部分反射会把光带出 2D 平面，'
-        + '此时侧视只是板长方向上的投影，精确的截面要看 3D。';
+      tip.textContent = '间距指相邻反光面之间的垂直距离。叶片从板面法线向排条方向偏转，正反入射共用同一排叶片。'
+        + '倾角为 0° 时，方位 90° 的叶片平行于侧视光路。叶片倾斜时光线也可能从入口折返。'
+        + '排条偏移以 p1 为基准，0.5 表示平移半格。用光线探测器查看剖面和反射次数。';
       panel.appendChild(tip);
     }
 
@@ -4798,6 +4983,10 @@
     document.getElementById('fileInput').onchange = loadScene;
     document.getElementById('pngBtn').onclick = exportPNG;
     document.getElementById('demoBtn').onclick = loadDemo;
+    const louverDemo = document.getElementById('louverDemoBtn');
+    const singleDemo = document.getElementById('singleLouverDemoBtn');
+    if (louverDemo) louverDemo.onclick = () => loadLouverDemo();
+    if (singleDemo) singleDemo.onclick = () => loadLouverDemo(true);
     const lcdDemo = document.getElementById('lcdDemoBtn');
     if (lcdDemo) lcdDemo.onclick = loadLCDDemo;
     const eyeDemo = document.getElementById('openEyeDemoBtn');
@@ -5058,6 +5247,24 @@
     return parts;
   }
 
+  function loadLouverDemo(single=false) {
+    restoreSpace=null; eyeUI?.hide();
+    const source=TYPES.angleSource.create({x:0,y:164,rot:180,spread:110,spreadH:60,polarization:'s'});
+    const board=TYPES[single?'louver1':'louver'].create({p1:{x:-264,y:0},p2:{x:264,y:0},
+      thickness:.95,spacing:.3,glassPath:true,wallMedium:1.5});
+    state.objects=[source,board];
+    for(const o of state.objects) o.name=uniqueName(o.type);
+    state.cam={x:0,y:0,scale:1};
+    Object.assign(state.settings,{mode:'rays',view:'2d',eyeActive:false,emit3d:true,coneFactor:4,
+      polRealistic:true,simulateColors:false,polColor:true,correctBrightness:false,colorMode:'default',
+      sourceWavelengths:true,defaultWavelength:550,rayModeDensity:.15,cutoff:1e-4,maxDepth:40,maxRays:80000});
+    state.pending=null; state.hover=null; state.drag=null; trace3Res=null;
+    setTool('select'); select(board);
+    pushHistory(); syncGlobals(); setView('2d');
+    const right=document.getElementById('right');
+    if (right) right.scrollTop=0;
+  }
+
   function loadLCDDemo(eyeMode = false, legacyScan = false, polar = false) {
     const showEye = eyeMode === true && !!eyeUI;
     restoreSpace = null;
@@ -5203,7 +5410,7 @@
       effectiveColorMode, rayRelCorrect, toneMapLightLayer, THEMES, lightLayerInfo,
       // 绘制形态（测试用：直接调单个元件的绘制分支）
       drawElement, halfPlaneQuad, rayPts, glassFillOf, gratingDash,
-      drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo, loadCLCDemo, loadLCDDemo,
+      drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo, loadCLCDemo, loadLCDDemo, loadLouverDemo,
       get lastResult() { return lastResult; },
       // 3D：视图切换与相机
       setView, is3dView, render3d, syncViewTabs, bindViewTabs,
@@ -5229,6 +5436,8 @@
   else if (window.location?.hash === '#scan' && eyeUI?.scan) eyeUI.scan.demo();
   else if (window.location?.hash === '#eye' && eyeUI) loadLCDDemo(true);
   else if (window.location?.hash === '#polar' && eyeUI) loadLCDDemo(true,false,true);
+  else if (window.location?.hash === '#louver') loadLouverDemo();
+  else if (window.location?.hash === '#louver1') loadLouverDemo(true);
   else if (window.location?.hash === '#lcd') loadLCDDemo();
   else loadDemo();
   // 以演示场景作为撤销基线；这一步不写盘，防止把上次会话的存档冲掉

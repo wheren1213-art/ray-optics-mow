@@ -138,6 +138,31 @@
     .ray-ev .evm { font-size: 11px; color: var(--muted); line-height: 1.6; margin-top: 2px; }
     .ray-ev .evm b { color: var(--label); font-weight: 600; }
     .ray-wall { padding-top: 4px; font-size: 11.5px; color: var(--label); line-height: 1.6; cursor: auto; }
+    #louverStats { margin:8px 0 12px; padding:10px; border-radius:8px; background:var(--input); border:1px solid var(--line); font-size:11px; color:var(--label); line-height:1.55; font-variant-numeric:tabular-nums; }
+    .lv-head,.lv-section div { display:flex; justify-content:space-between; gap:4px; }
+    .lv-head { margin-bottom:5px; }
+    .lv-head b { color:var(--ink); font-size:12px; }
+    .lv-count { display:grid; grid-template-columns:60px 1fr 39px 42px; gap:4px; width:100%; align-items:center; background:transparent; padding:3px 2px; color:var(--label); text-align:left; font:inherit; border:0; border-radius:4px; cursor:pointer; }
+    .lv-count b,.lv-count small { text-align:right; font-size:11px; }
+    .lv-count:not(:disabled):hover { background:var(--hoverbg); color:var(--accent); }
+    .lv-count:disabled { opacity:.62; cursor:auto; }
+    .lv-track { border-radius:3px; background:var(--line); height:6px; overflow:hidden; }
+    .lv-track i { display:block; height:100%; }
+    .lv-sub { color:var(--muted); border-top:1px solid var(--line); padding-top:5px; margin:5px 0 1px; }
+    #louverStats summary { cursor:pointer; color:var(--accent); margin:6px 0 3px; }
+    #louverStats details div { display:grid; grid-template-columns:1fr 1fr; gap:2px 10px; overflow:auto; max-height:188px; padding:5px 0; margin-bottom:5px; border-bottom:1px solid var(--line); }
+    #louverStats details button { display:flex; justify-content:space-between; align-items:center; background:transparent; color:var(--label); font:inherit; border:0; border-radius:4px; padding:3px; cursor:pointer; }
+    #louverStats details button:hover { background:var(--hoverbg); color:var(--accent); }
+    .ray-energy { font-variant-numeric:tabular-nums; color:var(--ink); }
+    .lv-alert { color:var(--warn); }
+    #filmSurface { font-size:12px; color:var(--label); margin:9px 0; }
+    #filmSurface summary { color:var(--accent); cursor:pointer; padding:5px 0; }
+    #filmSurface canvas { width:100%; display:block; border-radius:6px; margin:4px 0; touch-action:none; cursor:crosshair; }
+    #filmSurface output { display:block; text-align:center; font-variant-numeric:tabular-nums; background:var(--input); padding:5px 2px; border-radius:5px; }
+    .lv-note { color:var(--muted); font-size:10.5px; }
+    .lv-section { margin-top:6px; border:1px solid var(--line); border-radius:6px; padding:5px 8px; background:var(--input); color:var(--label); font-size:11px; font-variant-numeric:tabular-nums; }
+    .lv-section svg { width:100%; display:block; }
+    .lv-section span,.lv-section small { color:var(--muted); font-size:10.5px; }
     .ray-wall summary { color: var(--accent); cursor: pointer; }
     .ray-wall input[type=range] { width: 100%; margin: 5px 0; accent-color: var(--accent); }
     .ray-wall output { display: block; font-variant-numeric: tabular-nums; }
@@ -342,6 +367,10 @@
       </div>
       <button class="btn" id="copyBtn">复制选中 (Ctrl+D)</button>
       <button class="btn" id="demoBtn">载入演示场景</button>
+      <div style="display:flex;gap:6px">
+        <button class="btn" id="singleLouverDemoBtn">单层百叶示例</button>
+        <button class="btn" id="louverDemoBtn">正交百叶示例</button>
+      </div>
       <button class="btn" id="lcdDemoBtn">LCD 整屏悬浮成像示例</button>
         <button class="btn" id="openEyeDemoBtn">人眼观察与双膜对照示例</button>
         <button class="btn" id="scanDemoBtn">眼位扫描与可视范围示例</button>
@@ -411,17 +440,17 @@
     </div>
   </div>
 
-  <script src="optics.js"></script>
-  <script src="view3d.js"></script>
-  <script src="eye.js"></script>
+  <script src="optics.js?v=channels2"></script>
+  <script src="view3d.js?v=channels1"></script>
+  <script src="eye.js?v=channels1"></script>
   <script src="scan.js?v=621"></script>
-  <script src="scan-ui.js?v=621"></script>
+  <script src="scan-ui.js?v=channels1"></script>
   <script src="eye-ui.js"></script>
   <dialog id="compareDialog" aria-labelledby="compareTitle"></dialog>
   <script src="compare/presets.js"></script>
-  <script src="compare/readings.js"></script>
+  <script src="compare/readings.js?v=channels1"></script>
   <script src="compare/compare.js"></script>
-  <script src="app.js?v=621"></script>
+  <script src="app.js?v=channels1"></script>
 </body>
 
 </html>

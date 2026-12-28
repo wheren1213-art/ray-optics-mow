@@ -2138,11 +2138,11 @@ function panelButton(text) {
     g10.dir ? (g10.dir.y.toFixed(2) + '/' + g10.dir.z.toFixed(2) + ' · '
       + g20.dir.y.toFixed(2) + '/' + g20.dir.z.toFixed(2)) : 'null');
 
-  // 3D 的条数是「视觉密度」：按真实间距估、夹在 [4,12]，所以要跟着参数变
+  // 方位 45°、边长 300、间距 150 时两层各有三片，不得为显示效果多加一片。
   const wWide = V.wireOf(OptsCreate('louver', { p1: { x: 0, y: -150 }, p2: { x: 0, y: 150 }, thickness: 3, spacing: 150 }));
   const wFine = V.wireOf(OptsCreate('louver', { p1: { x: 0, y: -150 }, p2: { x: 0, y: 150 }, thickness: 3, spacing: 0.3 }));
   check('百叶 3D: 间距越密，示意条越多（密度跟参数走，且封顶 12）',
-    wWide.finCount === 4 && wFine.finCount === 12,
+    wWide.finCount === 3 && wWide.finCount2 === 3 && wFine.finCount === 12 && wFine.finCount2 === 12,
     wWide.finCount + ' → ' + wFine.finCount);
   app.setView('2d');
 }
@@ -2270,6 +2270,11 @@ function panelButton(text) {
     return (dx > 1e-6 && (dy > 1e-6 || dz > 1e-6));
   });
   const w30 = V.wireOf(L1({ blade: 30 }));
+  const corners=w30.slats.flat();
+  check('单层百叶 3D: 线框厚度等于一层，正倾角朝 p2，坐标不超出板面',
+    Math.abs(Math.max(...corners.map(p=>p.x))-Math.min(...corners.map(p=>p.x))-3)<1e-8
+    && corners.every(p=>Math.abs(p.y)<=150+1e-9 && Math.abs(p.z||0)<=150+1e-9)
+    && w30.slats.every(([a,b])=>Math.abs(b.x-a.x)<1e-9 || Math.abs((b.y-a.y)/(b.x-a.x)-Math.tan(Math.PI/6))<1e-8));
   check('单层百叶 3D: 倾角让叶片在 3D 里真的斜了',
     !oblique(w0) && oblique(w30), oblique(w0) + ' → ' + oblique(w30));
 
@@ -3062,6 +3067,16 @@ function panelButton(text) {
   app.selectRay(0);
   check('增强面板：显示分层撞壁数、壁面角和逐次偏振', /反射 2 次/.test(byId.rayPanel.innerHTML)
     && /壁面入射 60\.00°/.test(byId.rayPanel.innerHTML) && /逐次反射后的偏振/.test(byId.rayPanel.innerHTML));
+  check('百叶探测：区分本板出射和占原始光功率', /本板出射/.test(byId.rayPanel.innerHTML) &&
+    /占源头/.test(byId.rayPanel.innerHTML));
+  app.clearRaySel(false);
+  const oldCut = settings.cutoff;
+  settings.cutoff = .001;
+  resetScene([src, T.polarizer.create({axis:0,extinction:.0001})]);
+  app.selectRay(0);
+  check('偏振片：截止前仍展示该片透过率', /本片透过 <b>0\.01%/.test(byId.rayPanel.innerHTML)
+    && /低于追迹阈值/.test(byId.rayPanel.innerHTML) && /终止前亮度/.test(byId.rayPanel.innerHTML));
+  settings.cutoff = oldCut;
   app.clearRaySel(false);
   toggle(false);
   settings.polColor = false;
