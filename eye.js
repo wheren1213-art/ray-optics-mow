@@ -40,7 +40,28 @@
       center = at(center, g.n, -2 * dot(sub(center, g.c), g.n));
       axis = mul(flip(axis, g.n), -1);
     }
-    return { center, axis: norm(axis) };
+    // 空中像宽度轴来自 LCD 在板面的镜像，含 LCD 和板的 3D 姿态。
+    let right = f?.v;
+    if (right && board) right = flip(right, O.panelFrame(board, true).n);
+    const horizontal = { x: axis.z || 0, y: 0, z: -axis.x };
+    if (!right) right = len(horizontal) > EPS ? norm(horizontal) : { x: 0, y: 0, z: 1 };
+    if (dot(right, horizontal) < 0) right = mul(right,-1);
+    return { center, axis: norm(axis), right };
+  }
+
+  // 绕像心的左右角按像面法线计，和相机世界偏航是两个不同的量。
+  function orbitAngles(eye, target) {
+    const d = sub(eye, target.center), r = len(d);
+    const right = target.right || { x:0, y:0, z:1 }, up = O.cross3(right, target.axis);
+    const x = dot(d, right), y = dot(d, up), z = dot(d, target.axis);
+    return { side: Math.atan2(x,z)/RAD, elevation: Math.atan2(y,Math.hypot(x,z))/RAD, radius: r || 500 };
+  }
+  function orbit(eye, target, side, elevation = 0, radius = orbitAngles(eye,target).radius) {
+    const right = target.right || { x:0, y:0, z:1 }, up = O.cross3(right,target.axis);
+    const a = side * RAD, b = clamp(elevation,-89.95,89.95) * RAD;
+    const lateral = add(mul(target.axis,Math.cos(a)), mul(right, Math.sin(a)));
+    const position = at(at(target.center, lateral, radius*Math.cos(b)), up, radius*Math.sin(b));
+    return aim({ ...eye, ...position, lock:true },target.center);
   }
 
   function aim(eye, center) {
@@ -56,7 +77,7 @@
     const { center, axis } = subject(objects);
     return aim(Object.assign(at(center, axis, 500), {
       yaw: 0, pitch: 0, diameter: 4, focus: 500, fov: 64, lock: true,
-      ev: objects.some(o => o.type === 'lcdSource') ? 3.5 : 6,
+      ev: objects.some(o => o.type === 'lcdSource') ? (objects.some(o => o.type === 'louver' && o.glassPath) ? 1 : 3.5) : 6,
       quality: 'normal', layer: 'all', compare: false, smooth: true,
     }), center);
   }
@@ -233,7 +254,7 @@
     if (mask >= 0) {
       const dn = Math.abs(dot(d, b.n));
       if (dn < 1e-9) return;
-      const { k1, k2 } = O.louverCounts(b.proxy, origin, d, dn, b.b1, b.b2);
+      const { k1, k2 } = O.louverCounts(b.proxy, origin, d, dn, b.b1, b.b2, env.settings.polRealistic);
       if (((k1 % 2) * 2 + (k2 % 2)) !== mask) return;
     }
     const filters = [1, 1, 1];
@@ -405,13 +426,22 @@
     return out;
   }
 
+  // 基准可选择一起移除平面偏振组。每个眼位重新追迹，铝壁随入射偏振改变而改变，
+  // 不能拿当前出射亮度除以末端检偏片的平均透过率反推。
+  function referenceScene(scene, removePolar) {
+    const exclusions = removePolar ? [...FILMS,'polarizer','waveplate','circularPolarizer'] : FILMS;
+    return { ...scene, objects: scene.objects.filter(o => !exclusions.includes(o.type)) };
+  }
+
   function createJob(scene, eye, options = {}) {
     const f = frame(eye), env = prepare(scene, f), preset = QUALITIES[eye.quality] || QUALITIES.normal;
     const width = clamp(Math.round(options.width || preset[0]), 8, 1024);
     const height = clamp(Math.round(options.height || preset[1]), 8, 768);
     const n = clamp(Math.round(options.samples || preset[2]), 1, 128);
     const N = width * height, current = selection(scene.objects);
-    const sets = current === 4 ? 5 : 4;
+    const bare = options.bare && env.useLCD && !env.fallback ?
+      createJob(referenceScene(scene,true),eye,{ ...options, bare:false, single:true }) : null;
+    const sets = options.single && !current ? 1 : current === 4 ? 5 : 4;
     const buffers = Array.from({ length: sets }, () => new Float32Array(N * 12));
     const totals = Array.from({ length: sets }, () => [0, 0, 0, 0]);
     // 分类型保留少量实际入瞳路径，给布局视图绘制导引线。固定随机序列，不影响成像。
@@ -425,6 +455,7 @@
       return Math.floor(seed * count / 4294967296);
     }
     const frameResult = { width, height, n, buffers, totals, guides, current, fallback: env.fallback,
+      bare:bare?.result,
       coneSamples: env.points.length ? 2*n*height : 0,
       lcd: env.useLCD, hasBoard: env.hasBoard, forwardHits: 0, hitCounts: [], truncated: 0 };
     const unit = f.tan * 2 / width, pupilArea = (f.radius / 2) ** 2;
@@ -508,6 +539,7 @@
       get progress() { return row / height; },
       step(rows = 1) {
         if (row >= height) return true;
+        if (bare) bare.step(rows);
         if (env.sampled.size) {
           const end = Math.min(height, row + rows);
           while (row < end) {
@@ -562,6 +594,6 @@
     return output;
   }
 
-  return { frame, cameraRay, aim, defaults, subject, capabilities, createJob, render, selection, pixels,
+  return { frame, cameraRay, aim, defaults, subject, orbitAngles, orbit, referenceScene, capabilities, createJob, render, selection, pixels,
     pupilHit, collectTraced, intersect, createLCDProbe, CLASS, QUALITIES };
 });

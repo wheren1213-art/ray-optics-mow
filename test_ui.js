@@ -1775,8 +1775,8 @@ function panelButton(text) {
     check('3D 置灰: 视图模式下拉在 3D 下禁用', byId['viewMode'].disabled === true);
     check('3D 置灰: 禁用项带原因说明', typeof byId['viewMode'].title === 'string' && byId['viewMode'].title.length > 4,
       byId['viewMode'].title);
-    check('3D 置灰: 正确亮度 / 颜色模式一并禁用',
-      byId['correctBrightness'].disabled === true && byId['colorMode'].disabled === true);
+    check('3D 画面也能使用正确亮度与颜色叠加',
+      byId['correctBrightness'].disabled === false && byId['colorMode'].disabled === false);
     app.setView('2d');
     check('3D 置灰: 切回 2D 后全部恢复可用',
       byId['viewMode'].disabled === false && byId['correctBrightness'].disabled === false &&
@@ -3124,7 +3124,7 @@ function panelButton(text) {
   byId.lcdDemoBtn.onclick();
   const result = app.lastResult;
   check('LCD 示例 | 切入整屏模式并保留四个独立元件', app.is3dView() && st.objects.map(o => o.type).join(',') === 'lcdSource,controlFilm,louver,windowFilm'
-    && st.settings.polRealistic && st.settings.emit3d && st.settings.lcdView === 'guide');
+    && st.settings.polRealistic && st.settings.emit3d && st.settings.lcdView === 'all');
   check('LCD 示例 | 全屏命中、不截断、可分离未汇聚光', result.lcd.cells === 144 && result.lcd.lit === 144 &&
     result.lcd.focused > 0 && result.lcd.stray > 0 && result.truncated === 0 && byId.lcdCoverage.textContent.includes('144 / 144'));
   check('LCD 示例 | 绘图抽样和实际光路分离', result.rays.filter(r => Optics.lcdRayVisible(r, 'guide')).length <= 36 &&

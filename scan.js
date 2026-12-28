@@ -35,6 +35,7 @@
       o[k] = (k === 'nx' || k === 'ny') ? 2*Math.round((x-1)/2)+1 : x;
     }
     if (typeof input.explore === 'boolean') o.explore = input.explore;
+    if (input.bare === true) o.bare = true;
     return o;
   }
 
@@ -67,7 +68,9 @@
     const group = t => objects.filter(o => o.type === t && !o.passive);
     const controls = group('controlFilm'), windows = group('windowFilm');
     const current = E.selection(objects), c = controls[0], w = windows[0];
-    const list = ['无膜','仅控光','仅开窗','双膜'].map((label,i)=>({
+    const labels = objects.some(o => ['polarizer','waveplate','circularPolarizer'].includes(o.type) && !o.passive)
+      ? ['仅偏振','加控光','加开窗','加双膜'] : ['无膜','仅控光','仅开窗','双膜'];
+    const list = labels.map((label,i)=>({
       label, available: !((i&1)&&!c || (i&2)&&!w), id:i,
     }));
     if (current===4) list.push({label:'当前组合',available:true,id:4});
@@ -153,6 +156,9 @@
   function evaluator(scene, p) {
     const {n, list, opt} = p, count = list.length;
     const {probe,area}=E.createLCDProbe(scene,p.alternatives);
+    // 单独计算拆除偏振光学件的基准。保持采样、瞳孔和观察角一一对应。
+    const bare=opt.bare ? E.createLCDProbe(E.referenceScene(scene,true)).probe : null;
+    const ref=bare ? count : 0, slots=bare ? count+1 : count;
     const seq=sampleSet(n), gains=new Float64Array(count);
     const maxExtra = { quick:2048, normal:4096, fine:8192 }[opt.quality];
     function setGains(w) {
@@ -164,7 +170,7 @@
     }
     return function begin(pos) {
       const f=E.frame(pos.eye), factor=area*(f.radius/2)**2/(n*TILES);
-      const energy=new Float64Array(4*count), tile=new Float64Array(TILES*count);
+      const energy=new Float64Array(4*slots), tile=new Float64Array(TILES*slots);
       const gates=new Uint8Array(NODES*count), hits=new Uint32Array(4);
       let which=0, node=0, diagnostic=false, extra=0, received=0;
       // 只给缺样的屏幕分区补测主像。补测不加入通量积分，避免只给暗区加权。
@@ -176,22 +182,34 @@
           const a=(j+1)*2.39996322973 + which, r=f.radius*Math.sqrt(((j+1)*0.414213562373095+0.5)%1);
           const u=(y+((j+1)*0.75487766624669+0.35)%1)/ROWS-0.5;
           const v=(x+((j+1)*0.56984029099805+0.65)%1)/COLS-0.5;
-          probe(f,u,v,r*Math.cos(a),r*Math.sin(a),addLight,false,true);
+          sample(u,v,r*Math.cos(a),r*Math.sin(a),true);
         }
-        for (let k=0;k<count;k++) tile[k*TILES+which]*=n/(n+j);
+        for (let k=0;k<slots;k++) tile[k*TILES+which]*=n/(n+j);
         extra+=j; diagnostic=false;
+      }
+      function sample(u,v,x,y,mainOnly=false) {
+        probe(f,u,v,x,y,addLight,false,mainOnly);
+        if (bare) bare(f,u,v,x,y,addBare,false,mainOnly);
+      }
+      const luminance = rgb => opt.pattern==='white'?1:((rgb>>16&255)*0.2126 + (rgb>>8&255)*0.7152 + (rgb&255)*0.0722)/255;
+      function addBare(_,type,color,flux) {
+        const power = flux*factor;
+        if (type===0) { received++; tile[ref*TILES+which]+=power; }
+        if (diagnostic) return;
+        const lum=luminance(color);
+        if (lum) { hits[type]++; energy[ref*4+type]+=power*lum; }
       }
       function addLight(_,type,color,flux,w) {
         setGains(w);
         const power = flux * factor;
         if (type===0) {
-          received++;
+          if (!bare) received++;
           for (let k=0;k<count;k++) tile[k*TILES+which]+=power*gains[k];
         }
         if (diagnostic) return;
-        const lum=opt.pattern==='white'?1:((color>>16&255)*0.2126 + (color>>8&255)*0.7152 + (color&255)*0.0722)/255;
+        const lum=luminance(color);
         if (!lum) return;
-        hits[type]++;
+        if (!bare) hits[type]++;
         for (let k=0;k<count;k++) energy[k*4+type]+=power*lum*gains[k];
       }
       function gate(w) {
@@ -201,13 +219,13 @@
       for (;node<NODES;node++) probe(f, Math.floor(node/(COLS+1))/ROWS-0.5,
         (node%(COLS+1))/COLS-0.5,0,0,gate,true);
       return {
-        get result() { return { energy,tile,gates,hits,extra }; },
+        get result() { return { energy,tile,gates,hits,extra,ref }; },
         step(batch=TILES) {
           const end=Math.min(TILES,which+batch);
           for (;which<end;which++) {
             received=0;
             for (let b=which*n*4; b<(which+1)*n*4; b+=4) {
-              probe(f,seq[b],seq[b+1],f.radius*seq[b+2],f.radius*seq[b+3],addLight);
+              sample(seq[b],seq[b+1],f.radius*seq[b+2],f.radius*seq[b+3]);
             }
             if (received<4 && extra<n*TILES+2*maxExtra && cornersOpen(gates,0,which)) supplement();
           }
@@ -225,14 +243,14 @@
 
   function assess(cell, id, opt, detail = false) {
     if (!cell) return null;
-    const {energy:e,tile,gates,hits}=cell, k=4*id;
-    const main=pct(e[k],e[0]), ghost=pct(e[k+1],e[1]);
-    const straight=pct(e[k+2]+e[k+3],e[2]+e[3]);
+    const {energy:e,tile,gates,hits,ref=0}=cell, k=4*id, b=4*ref;
+    const main=pct(e[k],e[b]), ghost=pct(e[k+1],e[b+1]);
+    const straight=pct(e[k+2]+e[k+3],e[b+2]+e[b+3]);
     const stray=pct(e[k+1]+e[k+2]+e[k+3],e[k]);
     let ok=0, missing=0, clipped=0;
     const map=detail?[]:null;
     for (let t=0;t<TILES;t++) {
-      const ratio=pct(tile[id*TILES+t],tile[t]);
+      const ratio=pct(tile[id*TILES+t],tile[ref*TILES+t]);
       const open=cornersOpen(gates,id,t);
       if (!open) clipped++;
       else if (ratio===null) missing++;
@@ -241,7 +259,7 @@
     }
     const coverage=100*ok/TILES;
     const fail=[];
-    if (main===null) fail.push('无膜主像不足');
+    if (main===null) fail.push('基准主像不足');
     else {
       if (!(e[k]>0) || main+1e-8<opt.minMain) fail.push('主像偏低');
       if (coverage+1e-8<opt.minCover) fail.push(clipped?'屏幕裁切':missing?'屏区缺样':'局部过暗');
@@ -325,9 +343,9 @@
   function csv(data,opt,centered=true) {
     const lines=[['方案','扫描平面','水平偏移 mm','垂直偏移 mm','X mm','Y mm','Z mm','偏航 °','俯仰 °','调焦 mm',
       '瞳孔 mm','视场 °','主像保留率 %','鬼像残留率 %','直通及绕板残留率 %','杂光/主像 %','整屏覆盖率 %',
-      '合格','未通过原因','裁切分区','缺样分区','主像通量','鬼像通量','直通及绕板通量','无膜主像样本','无膜鬼像样本',
+      '合格','未通过原因','裁切分区','缺样分区','主像通量','鬼像通量','直通及绕板通量','基准主像样本','基准鬼像样本',
       '精度','测试图','每分区基础样本','补采数','主像下限 %','鬼像上限 %','杂光上限 %','覆盖下限 %','分区下限 %',
-      '控光试算参数','窗口试算参数','范围口径','位于连续框内','连续宽 mm','连续高 mm','已测点数','计划点数','建议复核','可视区触边']];
+      '控光试算参数','窗口试算参数','范围口径','位于连续框内','连续宽 mm','连续高 mm','已测点数','计划点数','建议复核','可视区触边','同眼位基准']];
     for (const v of data.list) {
       if (!v.available) continue;
       const {values,rect,complete,edges}=summary(data,v.id,opt,centered);
@@ -343,7 +361,8 @@
           opt.quality,opt.pattern==='scene'?'当前内容':'白场',data.n,c.extra,
           opt.minMain,opt.maxGhost,opt.maxStray,opt.minCover,opt.minTile,v.c?JSON.stringify(v.c):'',
           v.w?JSON.stringify(v.w):'',centered?'包含中心':'不限位置',within?'是':'否',
-          rect?rounded(rect.w):'',rect?rounded(rect.h):'',complete,data.positions.length,a.uncertain?'是':'否',edges.join('、')]);
+          rect?rounded(rect.w):'',rect?rounded(rect.h):'',complete,data.positions.length,a.uncertain?'是':'否',edges.join('、'),
+          c.ref?'移除两膜及波片和偏振片':'仅移除控光膜和开窗膜']);
       }
     }
     return '\ufeff'+lines.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');

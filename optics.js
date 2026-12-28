@@ -874,9 +874,26 @@
     const mu = muDiagC(complexPower(rs, j), complexPower(rp, j));
     return { dir: out, S: polApply(S, dir, out, incidentS(dir, normal), mu) };
   }
-  // 介质 n 只用于计算壁面的相对复折射率。板前后表面的折射与损耗不在此模型内。
-  function aluminumLouver(ray, o, exit, walls) {
-    const medium = Number.isFinite(o.wallMedium) && o.wallMedium >= 1 ? o.wallMedium : 1.5;
+  // 平行玻璃外表面，介质层之间假设光学接触。不追踪外表面反射的回光。
+  // 透射 Jones 幅值用功率归一化，两个界面合用时不会残留 n² 辐亮度因子。
+  function wallIndex(o) {
+    return Number.isFinite(o.wallMedium) && o.wallMedium >= 1 ? o.wallMedium : 1.5;
+  }
+  function plateIndex(o, realistic) {
+    return realistic && o.glassPath ? wallIndex(o) : 1;
+  }
+  function plateFace(d, n, n1, n2) {
+    const v = dot(d, n), c = Math.min(1, Math.abs(v)), r = n1 / n2;
+    const ct2 = 1 - r*r * (1 - c*c);
+    if (ct2 <= 0) return null; // 无外逸支路
+    const t = Math.sqrt(ct2);
+    const out = norm(add(mul(d, r), mul(n, (v < 0 ? -1 : 1) * (t - r*c))));
+    const power = 2 * Math.sqrt(n1*n2*c*t);
+    return { dir: out, s: power / (n1*c + n2*t), p: power / (n2*c + n1*t) };
+  }
+
+  function aluminumLouver(ray, o, exit, walls, faceNormal) {
+    const medium = wallIndex(o);
     const al = aluminumIndex(ray.wavelength);
     const N = { re: al.re / medium, im: al.im / medium };
     const layers = [];
@@ -884,6 +901,12 @@
     if (!S) {
       const sp = raySP(ray);
       S = [sp.p + sp.s, sp.p - sp.s, 0, 0];
+    }
+    const glass = o.glassPath && medium > 1;
+    if (glass) {
+      const f = plateFace(dir, faceNormal, 1, medium);
+      S = polApply(S, dir, f.dir, incidentS(dir, faceNormal), muDiag(f.s, f.p));
+      dir = f.dir;
     }
     for (const { index, normal, count } of walls) {
       if (!Number.isSafeInteger(count) || count < 0) return [];  // 畸形输入不可进入整数幂循环
@@ -895,8 +918,15 @@
       layers.push(layer);
       ({ dir, S } = louverReflection(layer));
     }
+    if (glass) {
+      const f = plateFace(dir, faceNormal, medium, 1);
+      if (!f) return [];
+      S = polApply(S, dir, f.dir, incidentS(dir, faceNormal), muDiag(f.s, f.p));
+      dir = f.dir;
+    }
     const child = makeChild(exit, dir, ray, undefined, null, S);
     child.louver = { medium, layers };
+    if (glass) child.louver.glassPath = true;
     return [child];
   }
 
@@ -1242,10 +1272,16 @@
     const m = Math.max(Math.abs(Math.cos(psi)), Math.abs(Math.sin(psi)), 1e-9);
     return p / (t * m);
   }
-  function louverHalfAngle(o) { return Math.atan(louverTau(o)); }
+  function louverHalfAngle(o, realistic = false) {
+    const a = Math.atan(louverTau(o)), n = plateIndex(o, realistic);
+    return n > 1 ? Math.asin(Math.min(1, n * Math.sin(a))) : a;
+  }
 
   // 观察器反求出候选入射光后，仍需在同一入射位置验证两层各自的真实反射次数。
-  function louverCounts(o, P, u0, dn, b1, b2) {
+  function louverCounts(o, P, u0, dn, b1, b2, realistic = false) {
+    // Snell 定律。切向分量和法向分量同时乘介质折射率后再相除。
+    const n = plateIndex(o, realistic);
+    if (n > 1) dn = Math.sqrt(n*n - 1 + dn*dn);
     const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));   // 单层厚度 = 该层的通道深度
     const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));   // 单胞宽度 = 条间距
     const A = o.p1, C = mid(o.p1, o.p2);
@@ -1253,7 +1289,12 @@
 
     // 第 1 层按 b1 排条：只看 b1 方向的漂移；第 2 层按 b2 排条：只看 b2 方向的漂移
     const u1 = dot(u0, b1), u2 = dot(u0, b2);
-    const f1 = modp(dot(sub(P, A), b1)), f2 = modp(dot(sub(P, C), b2));
+    // 在第一层里沿另一族管壁法线的分量不会翻转。进入第二层时要补上这段横移。
+    // 保留薄板等效出射点，只有玻璃光路更新相邻两层的通道相位。
+    const shifted = realistic && o.glassPath;
+    const reverse = shifted && dot(u0, cross3(b2,b1)) > 0;
+    const f1 = modp(dot(sub(P, A), b1) + (reverse ? u1*t/dn : 0));
+    const f2 = modp(dot(sub(P, C), b2) + (shifted && !reverse ? u2*t/dn : 0));
     const k1 = louverBounceCount((Math.abs(u1) / dn) * t, u1 > 0 ? p - f1 : f1, p);
     const k2 = louverBounceCount((Math.abs(u2) / dn) * t, u2 > 0 ? p - f2 : f2, p);
     return { k1, k2 };
@@ -1271,13 +1312,13 @@
     if (dn < 1e-9) return [makeChild(hit.point, mul(u0, -1), ray)];   // 贴着板面走：当作全反射
 
     const { b1, b2 } = louverFrame(o, v1, v2);
-    const { k1, k2 } = louverCounts(o, hit.point, u0, dn, b1, b2);
+    const { k1, k2 } = louverCounts(o, hit.point, u0, dn, b1, b2, realistic);
 
     if (realistic) {
       const walls = [{ index: 1, count: k1, normal: b1 }, { index: 2, count: k2, normal: b2 }];
       // 与 view3d.wireLouver 的实体位置对应。由背面射入时先碰第 2 层。
       if (dot(u0, cross3(v2, v1)) > 0) walls.reverse();
-      return aluminumLouver(ray, o, hit.point, walls);
+      return aluminumLouver(ray, o, hit.point, walls, n);
     }
 
     // 理想模式：奇数次翻转 = 该横向分量取反；轴向分量始终不变。
@@ -1336,13 +1377,15 @@
 
   function louver1Interact(ray, hit, o, e3, scene) {
     const realistic = !!scene?.settings?.polRealistic;
-    const u0 = norm(ray.dir);
+    let u0 = norm(ray.dir);
     let n = norm(hit.normal);
     if (dot(u0, n) > 0) n = mul(n, -1);                // 法线转到入射侧
     const v1 = norm(sub(o.p2, o.p1));
     const v2 = e3 ? norm(e3) : realistic ? { x: 0, y: 0, z: 1 } : cross3(n, v1);
     if (Math.abs(dot(u0, n)) < 1e-9) return [makeChild(hit.point, mul(u0, -1), ray)];
 
+    const medium = plateIndex(o, realistic);
+    if (medium > 1) u0 = plateFace(u0, n, 1, medium).dir;
     const t = Math.max(1e-6, Math.abs(o.thickness ?? 3));   // 板厚 = 通道深度
     const p = Math.max(1e-9, Math.abs(o.spacing ?? 0.3));   // 条间距
     // n 指向入射侧；叶片坐标系必须用**透过方向** nf = −n 来建，
@@ -1381,7 +1424,7 @@
       // 先到面：出去了（dn>0 = 从背面透出；dn<0 = 从前表面拐回去 = 被挡）
       if (!(tWall < tFace)) {
         const Pe = add(P, mul(dir, tFace));
-        if (realistic) return aluminumLouver(ray, o, Pe, [{ index: 1, count: i + skipped, normal: w }]);
+        if (realistic) return aluminumLouver(ray, o, Pe, [{ index: 1, count: i + skipped, normal: w }], n);
         const child = makeChild(Pe, dir, ray, bright, null, S);
         child.louver = { layers: [{ index: 1, count: i }] };
         return [child];
@@ -2330,7 +2373,7 @@
       // 透光半角 = atan(间距/板厚)，再按方位角放大（见 louverTau）。
       // 间距必须明显小于板厚才是百叶：0.3/0.8 这种「间距比板厚还大」的组合算出 ±69°，等于玻璃窗。
       intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
-      wallMedium: p.wallMedium ?? 1.5,
+      wallMedium: p.wallMedium ?? 1.5, glassPath: !!p.glassPath,
       interact(ray, hit, scene) { return louverInteract(ray, hit, this, null, scene); },
     }),
   });
@@ -2345,7 +2388,7 @@
       blade: p.blade ?? 0,               // 叶片倾角：剖面内的倾斜，2D 可见
       azimuth: p.azimuth ?? 0,           // 叶片方位：板面内转向，2D 不可见、3D 可见
       intersect(o, d) { return intersectSegment(o, d, this.p1, this.p2); },
-      wallMedium: p.wallMedium ?? 1.5,
+      wallMedium: p.wallMedium ?? 1.5, glassPath: !!p.glassPath,
       interact(ray, hit, scene) { return louver1Interact(ray, hit, this, null, scene); },
     }),
   });
@@ -2380,6 +2423,43 @@
     return h && Math.abs(h.point.z || 0) <= sweepHalf(this) + EPS ? h : null;
   }
 
+  // 3M US11947135B2 表 5A / 5B，市售比较样片 CE2。数值相对于同角度无膜。
+  // 只有 0、±30° 是单点。35–80° 的均值按 cos 尾部积分反求幅度，
+  // 其余为插值或外推，不能作为指定成品的逐角实测数据。
+  const filmRad = Math.PI / 180, filmPeak = 0.643;
+  function filmSide(at30, mean) {
+    const tail = mean * 45 * filmRad / (Math.sin(80 * filmRad) - Math.sin(35 * filmRad));
+    const at35 = tail * Math.cos(35 * filmRad);
+    const edge = 30 + 5 * (at30 - 0.05 * filmPeak) / (at30 - at35);
+    return { at30, at35, tail, edge };
+  }
+  const filmLeft = filmSide(0.048, 0.0106), filmRight = filmSide(0.136, 0.0156);
+  const filmFullAngle = filmLeft.edge + filmRight.edge;
+
+  // 将斜截面的膜内横向斜率换回等效主截面角；栅线方向不额外限角。
+  // 两侧分别缩放至其 5% 边界，边界外平滑地拉伸角坐标到掠射，窄视角仍有尾光。
+  function filmFit(slope, n, dn, bias, full) {
+    const alpha = Math.asin(Math.max(-1, Math.min(1, n * slope / Math.hypot(1, slope)))) / filmRad;
+    const a = Math.abs(alpha - bias), plus = alpha >= bias;
+    const { at30, at35, edge, tail } = plus ? filmRight : filmLeft;
+    const limit = 90 + (plus ? -bias : bias);
+    const scale = Math.max(0.1, Math.min(180, full)) / filmFullAngle;
+    const until = Math.min(edge * scale, limit * 0.999999);
+    const x = a <= until ? a * edge / until :
+      edge + (a - until) * (90 - edge) / (limit - until);
+    const t = x <= 30 ? filmPeak + (at30 - filmPeak) * x / 30 :
+      x <= 35 ? at30 + (at35 - at30) * (x - 30) / 5 : tail * Math.cos(x * filmRad);
+    // 主截面曲线已经包含界面损耗。只对偏离该截面的分量补偿双表面菲涅耳透射。
+    const skew = filmFaces(Math.abs(dn), n) / Math.max(1e-12, filmFaces(Math.cos(alpha * filmRad), n));
+    return Math.max(0, t) * Math.min(1, skew);
+  }
+  function filmFaces(c, n) {
+    if (n <= 1) return 1;
+    const d = Math.sqrt(n * n - 1 + c * c);
+    const s = 4 * c * d / (c + d) ** 2, p = 4 * n * n * c * d / (n * n * c + d) ** 2;
+    return (s * s + p * p) / 2;
+  }
+
   /* 吸收式微百叶。视角是空气中主截面两侧的截止角之差，偏角为峰值方向。
      按切向波矢守恒求膜内横向走离，再做分段线性开口重叠近似。斜偏时两侧各自
      标定到指定截止角，超出半球的部分裁至掠入射。反向传播沿同一条光路透过率相同。 */
@@ -2394,6 +2474,10 @@
       return s / Math.sqrt(Math.max(1e-16, n * n - s * s));
     };
     const bias = Math.min(89, Math.max(-89, o.bias));
+    if (o.realTransmission) {
+      const transmission = Math.min(1, Math.max(0, o.peak)) * filmFit(slope, n, dn, bias, o.viewAngle);
+      return { transmission, angle: Math.atan2(dt, Math.abs(dn)) / rad, slope };
+    }
     const half = Math.min(90, Math.max(0, o.viewAngle / 2));
     const center = q(bias), edge = q(bias + (slope < center ? -half : half));
     const dist = Math.abs(slope - center);
@@ -2416,7 +2500,7 @@
       p1: p.p1 || { x: -55, y: 140 }, p2: p.p2 || { x: 55, y: 140 },
       enabled: p.enabled ?? true, panelWidth: p.panelWidth ?? 180,
       viewAngle: p.viewAngle ?? 48, bias: p.bias ?? 0, axis: p.axis ?? 90,
-      filmIndex: p.filmIndex ?? 1.5, peak: p.peak ?? 1,
+      filmIndex: p.filmIndex ?? 1.5, peak: p.peak ?? 1, realTransmission: !!p.realTransmission,
       intersect: filmIntersect,
       interact(ray, hit) { return filmPass(ray, hit, controlResponse(this, ray.dir)); },
     }),
@@ -3264,7 +3348,8 @@
   }
 
   function coneSource3(o, S) {
-    const N = Math.max(1, Math.round((S.rayDensity ?? 0.1) * 500));
+    const factor = [4,9,16].includes(S.coneFactor) ? S.coneFactor : 1;
+    const N = Math.max(1, Math.round((S.rayDensity ?? 0.1) * 500)) * factor;
     const { origin, a, B, k, spread } = coneFrame3(o);
     const wl = defaultWavelengthOf(S, o);
     const br = Math.min((o.brightness ?? 1) / N, 1);
@@ -3319,7 +3404,8 @@
     const use3 = !S || S.emit3d !== false;
     const t = o.type;
     if (t === 'lcdSource') return lcdEmit(o, S, true);
-    if (use3 && (t === 'pointSource' || t === 'angleSource')) return coneSource3(o, S);
+    // 横向张角为零时，直接用原光扇。把圆锥压扁会产生重叠、丢边和错误的角密度。
+    if (use3 && (t === 'pointSource' || t === 'angleSource') && o.spreadH !== 0) return coneSource3(o, S || {});
     if (use3 && t === 'beam' && !(o.emisAngle > 0)) return columnBeam3(o, S);
     const seeds = (typeof o.emit === 'function' ? o.emit(S) : null) || [];
     const out = [];
@@ -3840,7 +3926,7 @@
     frame3, P3, L3, D3, center2d, revAxis2d, axisCoords, intersect3, intersect3Rev, intersect3Prism,
     isPrism, sweepHalf, local2d, prismInteract3, proxy3, emit3, cross3,
     lcdPolarizationAxis, lcdStokes, defaultWavelengthOf, louverCounts, coneFrame3,
-    panelFrame, panelPoint, lcdGrid, lcdRayVisible, controlResponse, windowWidthAt, windowOutline,
+    panelFrame, panelPoint, lcdGrid, lcdRayVisible, controlResponse, filmFullAngle, windowWidthAt, windowOutline,
     REV_TYPES, REV_REFRACT, revInteract3, pathPolyline,
     louverInteract, louverTau, louverHalfAngle, louverBounceCount, louverFrame, LOUVER_RHO,
     louver1Interact, louver1Frame, aluminumIndex, louverReflection, waveplateResponse,

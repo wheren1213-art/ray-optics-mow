@@ -137,7 +137,8 @@
   }
   function project(p, W, H) {
     const c = toCam(p);
-    if (c.depth < 30) return null;
+    // 近平面裁剪点重新变换会有舍入误差，不能因此丢掉整条出射段。
+    if (c.depth < NEAR - 1e-7) return null;
     const s = cam.fov / c.depth;
     return { x: W / 2 + c.x * s, y: H / 2 + c.y * s, depth: c.depth, s };
   }
@@ -640,7 +641,7 @@
      竖直那根永远竖直 —— 这是「拖动不会让世界翻倒」的直观证据。 */
   function drawGizmo(ctx, W, H, dock) {
     const b = camBasis();
-    const ox = dock ? 62 : W - 64, oy = H - 72, R = 24;
+    const ox = dock ? 62 : W - 64, oy = H - (dock ? 115 : 72), R = 24;
     const axes = [
       { v: { x: 1, y: 0, z: 0 }, c: 'rgba(255,107,107,0.95)', t: 'x' },
       { v: { x: 0, y: 1, z: 0 }, c: 'rgba(74,222,128,0.90)', t: '纵深' },
@@ -716,9 +717,6 @@
 
   function render(opts) {
     const { ctx, W, H, objects, theme, result, selected, hover, box } = opts;
-    /* 逐条光线上色（偏振着色时由 app 传进来）。返回 [r,g,b]（0..255）或 null=用默认光线色。
-       放成回调而不是把整份调色逻辑搬进 view3d：颜色语义只属于 app/引擎，这里只管画。 */
-    const rayTint = typeof opts.colorOf === 'function' ? opts.colorOf : null;
     const selSet = selected || [];
     lastW = W; lastH = H;
     ctx.fillStyle = theme.canvasBg;
@@ -876,7 +874,6 @@
 
     // 光线：在元件之上叠加，远处淡
     if (!opts.eye && result && result.rays) {
-      const rc = theme.ray || [1, 0.82, 0.31];
       /* 射向 far 的光线在透视下会一路汇聚到消失点。
          截断距离必须**大于相机到画面边缘的距离**，否则光线会在画面中间凭空断掉
          （之前按场景半径 2.6 倍截断，场景很小的时候就能看到断口）。
@@ -893,53 +890,8 @@
         return Math.max(R * 2.6, cam.dist * 3.2);
       })();
       lastRayLim = lim;
-      ctx.lineWidth = 1.1;
-      const mode = opts.settings?.lcdView;
-      let maxB = 0;
-      for (const ray of result.rays) {
-        if (!O.lcdRayVisible(ray, mode)) continue;
-        const b = ray.brightness || 0;
-        if (b > maxB) maxB = b;
-      }
-      for (const ray of result.rays) {
-        if (!O.lcdRayVisible(ray, mode)) continue;
-        const pts = ray.points || [];
-        if (pts.length < 2) continue;
-        const br = Math.max(0, ray.brightness || 0);
-        /* 透视会把"射向无穷远"的杂散光拉得很长，弱光必须真的淡下去 ——
-           2D 里 4% 的界面反射只是局部一小段，3D 里却会横穿整块画布。
-           亮度先按「本次追踪里最亮的那条」归一化，再取 1.6 次幂压缩：
-           主光路满亮，4% 的部分反射降到 1% 量级，几乎看不见。 */
-        const rel = maxB > 0 ? br / maxB : 0;
-        const a = ray.lcdPath && mode === 'guide' ? 0.14 + 0.42 * Math.sqrt(rel)
-          : Math.min(1, Math.max(0.035, Math.pow(rel, 1.6)));
-        /* 逐段上色：偏振色要能看出"哪一段被元件改成了什么"，
-           所以开着偏振着色时按段描边（ctx.beginPath/stroke 放进循环），
-           关着时整条折线一次描完（快得多）。 */
-        if (rayTint) {
-          for (let i = 0; i + 1 < pts.length; i++) {
-            let p0 = pts[i], p1 = pts[i + 1];
-            const l = Math.hypot(p1.x - p0.x, p1.y - p0.y, (p1.z || 0) - (p0.z || 0));
-            if (l > lim) p1 = lerp3(p0, p1, lim / l);
-            const tint = rayTint(ray, i);
-            // 契约：回调给 0..255 的 RGB（与引擎 polColorOf 一致），css() 要 0..1
-            ctx.strokeStyle = tint ? css([tint[0] / 255, tint[1] / 255, tint[2] / 255], a) : css(rc, a);
-            ctx.beginPath();
-            strokeSeg(ctx, p0, p1, W, H);
-            ctx.stroke();
-          }
-        } else {
-          ctx.strokeStyle = css(rc, a);
-          ctx.beginPath();
-          for (let i = 0; i + 1 < pts.length; i++) {
-            let p0 = pts[i], p1 = pts[i + 1];
-            const l = Math.hypot(p1.x - p0.x, p1.y - p0.y, (p1.z || 0) - (p0.z || 0));
-            if (l > lim) p1 = lerp3(p0, p1, lim / l);
-            strokeSeg(ctx, p0, p1, W, H);
-          }
-          ctx.stroke();
-        }
-      }
+      // 透视只负责坐标变换。普通模式与浮点光层都复用 2D 逐段绘制。
+      if (opts.drawRays) opts.drawRays(lim);
     }
 
     if (opts.eye && global.EyeOptics) drawEye(ctx, W, H, opts.eye, opts.eyeGuides, theme);

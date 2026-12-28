@@ -45,7 +45,7 @@
 #eyeTable th { color:var(--muted); font-weight:400; }
 #eyeTable .selected { background:var(--hoverbg); color:var(--accent); }
 #eyeRatio { color:var(--ink); margin-top:10px; font-weight:600; }
-#eyeMeter.is-busy :is(#eyeTable,#eyeRatio) { opacity:.55; }
+#eyeMeter.is-busy :is(#eyeTable,#eyeRatio,#eyeAbsolute) { opacity:.55; }
 #eyeParts button { display:inline-block; margin:0 4px 5px 0; overflow-wrap:anywhere; }
 .eye-header { min-height:35px; padding-right:150px; margin-bottom:10px; gap:12px; }
 #eyeLayout { flex:none; }
@@ -57,6 +57,14 @@
 #eyeLayers { flex-wrap:wrap; }
 .eye-tools { display:flex; align-items:center; gap:14px; }
 #eyeImages canvas { cursor:zoom-in; }
+#eyeImages { user-select:none; }
+#eyeSides, #eyePolarDemo { margin-top:5px; }
+#eyeBareRow { margin-top:8px; }
+#eyeBareRow[hidden] { display:none; }
+#eyeAngle { color:var(--muted); font-size:11px; letter-spacing:0; font-weight:400; }
+#eyeAbsolute { margin:12px 0 6px; border-left:2px solid var(--accent); background:var(--panel2); border-radius:3px; padding:7px 10px; white-space:pre-line; font-variant-numeric:tabular-nums; color:var(--ink); }
+#eyeHelp { text-align:center; color:var(--muted); font-size:12px; }
+#eyeImages.moving, #eyeImages.moving canvas, #eyeImages.turning, #eyeImages.turning canvas { cursor:grabbing; }
 #eyeImages.zoomed canvas { cursor:zoom-out; }
 #eyePane #eyeLayers button { padding-inline:12px; }
 .eye-actions .eye-check { margin-block:3px; white-space:nowrap; }

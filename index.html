@@ -54,6 +54,12 @@
     /* 中间画布 */
     #center { flex: 1; position: relative; min-width: 0; background: var(--canvas); }
     #canvas { display: block; width: 100%; height: 100%; background: var(--canvas); }
+    #rayCount3 { position:absolute; left:12px; bottom:32px; display:flex; gap:9px; align-items:center;
+      padding:5px 8px; flex-wrap:wrap; max-width:calc(100% - 30px); background:var(--overlay); border:1px solid var(--line);
+      color:var(--ink); font-size:12px; border-radius:7px; font-variant-numeric:tabular-nums; }
+    #rayCount3[hidden] { display:none; }
+    #rayCount3 button { color:var(--accent); background:var(--chip); border:1px solid var(--line); font:inherit; padding:4px 7px; border-radius:4px; cursor:pointer; }
+    #center:has(#rayCount3:not([hidden])) #budgetNote { bottom:80px; }
     #stat { position: absolute; left: 12px; bottom: 10px; font-size: 12px; color: var(--cat);
       background: var(--overlay); padding: 4px 9px; border-radius: 6px; border: 1px solid var(--line); pointer-events: none; }
     /* 光线预算打满时的告警：贴在状态栏上方，与「亮度截断」的小字提示区分开 */
@@ -215,10 +221,11 @@
       <div id="hint"></div>
       <div id="budgetNote"></div>
       <div id="stat"></div>
+      <div id="rayCount3" hidden><span id="rayStats3"></span><button id="rayMatch3" title="在全空间和 2D 中剖面发光之间切换，场景仍按三维几何追迹">对照 2D 光扇</button></div>
       <div id="lcdDock" style="display:none">
         <label>LCD 空中像
           <select id="lcdView" title="切换显示不会改变计算结果。像点来自穿过正交百叶并到达对称位置的实际光路。">
-            <option value="guide">汇聚光抽样 + 像点</option>
+            <option value="guide">引导线（最多 36 条）</option>
             <option value="image">仅看像点</option>
             <option value="focus">全部汇聚光</option>
             <option value="stray">未汇聚出射光</option>
@@ -283,6 +290,9 @@
         <option value="free">自由（拖拽旋转）</option>
       </select></div>
       <div class="row" id="emit3dRow" style="display:none"><label title="开启后点光源/角度光源发真正的三维光场：角度光源是上下/左右张角分别可调的椭圆锥、点光源 360° 是整球；关掉则退回与 2D 逐点一致的平面光扇，用于对照">3D 光源</label><input id="emit3d" type="checkbox" checked></div>
+      <div class="row" id="coneRow" style="display:none"><label for="coneFactor" title="增加点光源和角度光源的空间方向采样数，保持总功率不变。LCD 请在元件上改每点方向数。">空间光锥采样</label>
+        <select id="coneFactor"><option value="1">1 倍</option><option value="4">4 倍</option><option value="9">9 倍</option><option value="16">16 倍</option></select>
+      </div>
       <div id="obsBox" style="display:none">
         <div class="row"><label>观察者 x</label><input id="obsX" type="number" step="1" value="250"></div>
         <div class="row"><label>观察者 y</label><input id="obsY" type="number" step="1" value="0"></div>
@@ -306,6 +316,8 @@
         <div class="polbar-note">线偏振＝红蓝按 p/s 分光比混合（±θ 同色）；圆/椭圆偏振按 |S3|/S0 色相渐变到左旋金黄或右旋青绿，光线上带旋向箭头。非偏振＝灰</div>
       </div>
       <div class="row"><label>正确亮度</label><input id="correctBrightness" type="checkbox"></div>
+      <div class="row" id="rayExposureRow" style="display:none"><label for="rayExposure" title="仅调节 2D / 3D 光路图的显示曝光，不改变接收功率和人眼曝光">光线曝光 EV</label>
+        <input id="rayExposure" type="range" min="-6" max="6" step="0.5" value="0"><span class="val" id="rayEV">0</span></div>
       <div class="row" id="colorModeRow" style="display:none"><label>颜色叠加</label><select id="colorMode">
         <option value="linear">线性</option>
         <option value="linearRGB">线性 RGB（易过曝）</option>

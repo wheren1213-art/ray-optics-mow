@@ -33,6 +33,7 @@
       <div class="sc-note" id="scStep"></div>
       <div class="sc-inputs">${sel('quality','采样精度',quality)}${sel('pattern','能量测试',{scene:'当前画面',white:'整屏白场'})}</div>
       ${box('lock','跟随像心并自动调焦')}
+      <div id="scBareRow" hidden>${box('bare','基准同时移除波片和偏振片')}</div>
       <div id="scOptics" class="sc-note"></div>
       <div class="sc-run"><button id="scStart" class="sc-primary">开始扫描</button><button id="scPause" hidden>暂停</button></div>
       <div id="scBar" role="progressbar" aria-label="扫描进度"><i></i></div>
@@ -78,15 +79,15 @@
     $('scanMeter').innerHTML = `
       <div class="eye-heading"><strong>合格条件</strong><button id="scLimits">还原阈值</button></div>
       <div class="sc-inputs sc-tests">
-        ${num('minMain','主像保留 ≥ %',1,'相对同眼位无膜主像')}
-        ${num('maxGhost','鬼像残留 ≤ %',0.1,'相对同眼位无膜鬼像')}
+        ${num('minMain','主像保留 ≥ %',1,'相对同眼位基准主像')}
+        ${num('maxGhost','鬼像残留 ≤ %',0.1,'相对同眼位基准鬼像')}
         ${num('minCover','整屏覆盖 ≥ %',1,'全部通过的 LCD 分区占比')}
-        ${num('minTile','分区保留 ≥ %',1,'各分区白场主像相对无膜的保留率')}
+        ${num('minTile','分区保留 ≥ %',1,'各分区白场主像相对基准的保留率')}
         ${num('maxStray','杂光 / 主像 ≤ %',0.1,'鬼像、直通、绕板之和除以该方案主像')}
       </div>
       ${box('centered','连续范围必须包含扫描中心')}
       <details id="scHelp"><summary>计算口径与精度</summary>
-        <p>主像、鬼像分别除以同眼位无膜的同类入瞳能量。杂光还计入双偶直通和绕板。0 表示本次未采到，— 表示基准无样本，鬼像无基准时仅用杂光约束。</p>
+        <p>主像和鬼像各自除以同眼位基准的同类能量。基准移除控光膜和开窗膜，可选同时移除外加偏振组。杂光还计入双偶直通和绕板。0 表示本次未采到，— 表示基准无样本，鬼像无基准时仅用杂光约束。</p>
         <p>整屏固定用白场，16 × 9 分区逐格检查四角通路和局部能量。连续矩形只覆盖通过的采样点，不保证点间无缺口。建议在边界缩小间距并提高精度复核。</p>
       </details>
       <div class="eye-caption">双膜参数试算</div>
@@ -337,7 +338,10 @@
       if (!active) return false;
       const changeGroup=g!==group;
       group=g;
-      cfg=e.scan=config(e,e.scan);
+      const polar=state.objects.some(o=>['polarizer','waveplate','circularPolarizer'].includes(o.type) && !o.passive);
+      $('scBareRow').hidden=!polar;
+      $('sc-bare').checked=!!(polar && e.bare);
+      cfg=e.scan=config(e,{...e.scan,bare:$('sc-bare').checked});
       const anchor={...position(cfg),yaw:e.yaw,pitch:e.pitch,focus:e.focus,diameter:e.diameter,fov:e.fov,lock:cfg.lock};
       if (cfg.lock) E.aim(anchor,E.subject(state.objects).center);
       const s=scene(), params={...cfg};
@@ -368,7 +372,7 @@
       if (auto) run();
     }
     function demo(wide=false) {
-      app.loadLCDDemo(true);
+      app.loadLCDDemo(true, true); // 保留原扫描对照的板厚、玻璃和理想膜设置
       key='';
       getEye().scan=wide===true ? {width:300,height:240,nx:31,ny:25,quality:'normal',controlStep:8,windowStep:24} : {quality:'quick'};
       open(true);
@@ -506,6 +510,7 @@
       press('scCases','scheme',selected);
       for (const b of $('scCases').children) {
         const i=Number(b.dataset.scheme);
+        if (i<4 && data) b.textContent=data.list[i].label;
         b.hidden=i===4 && group!==4;
         b.disabled=!data?.list[i]?.available;
       }
@@ -551,7 +556,7 @@
         reasons.push(...a.fail);
         if (a.clipped) reasons.push(a.clipped+' 格裁切');
         if (a.missing) reasons.push(a.missing+' 格缺样');
-        if (a.ghost===null) reasons.push('无膜鬼像无样本');
+        if (a.ghost===null) reasons.push('基准鬼像无样本');
         if (a.uncertain) reasons.push('建议提高精度');
       }
       $('scReason').textContent=reasons.join(' · ') || (a?'各项达到设定条件 · 可返回人眼画面复核':'点选眼位查看结果');
@@ -654,7 +659,7 @@
       line(bounds(stats.rect)+(stats.inside?.unknown?' · '+stats.inside.unknown+' 点无鬼像基准':''),764,16,'#e6f1ff');
       line('主像 ≥ '+pct(cfg.minMain)+'　鬼像 ≤ '+pct(cfg.maxGhost)+'　杂光 / 主像 ≤ '+pct(cfg.maxStray)+
         '　整屏覆盖 ≥ '+pct(cfg.minCover)+'　分区主像 ≥ '+pct(cfg.minTile),801);
-      line(describeChange(v)||'同眼位相对无膜基准，直通光及绕板光计入杂光。',839);
+      line((cfg.bare?'基准移除两膜和偏振组。':'基准仅移除控光及开窗膜。')+(describeChange(v)||'直通和绕板光计入杂光。'),839);
       line('整屏按白场 16 × 9 分区检查，连续范围取首末合格采样点。0 代表未采到，— 代表无基准。请对边界加密复核。',882,14,'#8fa3bf');
       c.toBlob(blob=>{if (blob) download(blob,'ray-optics-scan-'+cfg.metric+'.png');},'image/png');
     }
@@ -666,6 +671,7 @@
         if (el.type==='number') el.value=fmt(cfg[k],['x','y','z'].includes(k)?2:5);
       };
     }
+    $('sc-bare').onchange=()=>{ getEye().bare=$('sc-bare').checked; update({}); };
     $('scanOpen').onclick=()=>open();
     $('scBack').onclick=back;
     $('scHere').onclick=()=>update({...position(getEye()),lock:getEye().lock});
