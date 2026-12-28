@@ -876,7 +876,7 @@
     }
 
     if (opts.eye && global.EyeOptics) drawEye(ctx, W, H, opts.eye, opts.eyeGuides, theme);
-    else if (result?.lcd && !['stray', 'blocked'].includes(opts.settings?.lcdView)) drawAerial(ctx, W, H, result.lcd);
+    else if (!opts.filterRays && result?.lcd && !['stray', 'blocked'].includes(opts.settings?.lcdView)) drawAerial(ctx, W, H, result.lcd);
 
     // 相机提示
     ctx.globalAlpha = 0.5;

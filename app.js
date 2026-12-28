@@ -66,6 +66,7 @@
     /* 光线探测器：点选一条光线后记录 { index, src, idx }。index 指向 lastResult.rays，
        src/idx 用来校验重算后还是同一条发射光线；场景一改（pushHistory / 撤销）就清空。 */
     raySel: null,
+    bounceFilter:'all', // 仅视图，切换时不改场景和撤销栈
   };
 
   const CATS = [
@@ -1720,6 +1721,24 @@
     return Math.max(11, Math.min(20, 13 * (state.cam.scale || 1)));
   }
 
+  // 板端靠边时把标注移到手柄下方，保留完整的方位角和半角。
+  function drawLouverLabel(txt, color, B, ux, uy, halfPx) {
+    ctx.save();
+    ctx.fillStyle = color;
+    const size = clampFont(), gap = halfPx + 14;
+    ctx.font = size + 'px Arial, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    const width = ctx.measureText(txt).width;
+    let x = B.x + ux * gap, y = B.y + uy * gap;
+    if (B.x >= 0 && B.x <= W && B.y >= 0 && B.y <= H &&
+        (x < 6 || x + width > W - 6 || y < size || y > H - size)) {
+      x = Math.max(6, Math.min(x, W - 6 - width));
+      y = B.y + gap + size <= H ? B.y + gap : B.y - gap;
+    }
+    ctx.fillText(txt, x, y);
+    ctx.restore();
+  }
+
   /* 百叶在纵深为零处的截面。反光条只抽样显示，两层分别位于板线的两侧。 */
   function drawLouver(obj, hl) {
     const A = w2s(obj.p1), B = w2s(obj.p2);
@@ -1793,13 +1812,7 @@
       const half = O.louverHalfAngle(obj, state.settings.polRealistic) * 180 / Math.PI;
       const az = Math.round((obj.azimuth ?? 45) * 10) / 10;
       const txt = '±' + half.toFixed(0) + '°' + (Math.abs(az) > 0.05 ? ' / 方位 ' + az + '°' : '');
-      ctx.save();
-      ctx.fillStyle = hl;
-      ctx.font = clampFont() + 'px Arial, sans-serif';
-      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      // 标在板端外侧一点，避开 p2 手柄
-      ctx.fillText(txt, B.x + ux * (halfPx + 14), B.y + uy * (halfPx + 14));
-      ctx.restore();
+      drawLouverLabel(txt, hl, B, ux, uy, halfPx);
     }
   }
   /* 单层百叶（正交百叶的其中一层，可调叶片姿态）
@@ -2032,12 +2045,7 @@
       let txt = '叶片 ' + bDeg + '°';
       if (Math.abs(aDeg) > 0.05) txt += ' / 方位 ' + aDeg + '°';
       if (vis <= 0.04 && Math.abs(bDeg)<0.05) txt += '（直壁沿纵深排列）';
-      ctx.save();
-      ctx.fillStyle = hl;
-      ctx.font = clampFont() + 'px Arial, sans-serif';
-      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillText(txt, B.x + ux * (halfPx + 14), B.y + uy * (halfPx + 14));
-      ctx.restore();
+      drawLouverLabel(txt, hl, B, ux, uy, halfPx);
     }
   }
   /* 元件绘制。每个分支都对齐原版 draw() 的形态：
@@ -2544,7 +2552,15 @@
   function drawDetectorHits() {
     if (!lastResult || !lastResult.hits || !lastResult.hits.length) return;
     ctx.fillStyle = T().green;
-    for (const h of lastResult.hits) {
+    let dots=lastResult.hits;
+    if (bounceGroups && state.bounceFilter!=='all') {
+      // 分束前的同一命中点只标记一次，读数仍取所有入射光。
+      dots=new Set();
+      lastResult.rays.forEach((r,i)=>{
+        if (matchesBounces(i)) for (const ev of r.events) if (ev.obj.type==='detector') dots.add(ev);
+      });
+    }
+    for (const h of dots) {
       const P = w2s(h.point);
       ctx.beginPath(); ctx.arc(P.x, P.y, 3, 0, 2 * Math.PI); ctx.fill();
     }
@@ -2656,13 +2672,126 @@
     return def ? def.label : (raw.type || '元件');
   }
 
+  // 筛选只改变绘制和拾取，不改动原始路径、探测器读数或人眼积分。
+  const bounceKeys=['all','zero','one','many'];
+  let reflectionDemo=false;
+  let bounceGroups=null;
+  function bounceGroup(ray) {
+    let entered=false, count=0;
+    for (const ev of ray.events || []) {
+      if (!ev.louver) continue;
+      entered=true;
+      for (const l of ev.louver.layers) {
+        count+=l.count;
+        if (count>=2) return 'many';
+      }
+    }
+    return !entered ? 'bypass' : count ? 'one' : 'zero';
+  }
+
+  function matchesBounces(index) {
+    return !bounceGroups || state.bounceFilter==='all' || bounceGroups.rows[index]===state.bounceFilter;
+  }
+
+  function setBounceFilter(group) {
+    if (!bounceGroups || !bounceKeys.includes(group)) return;
+    state.bounceFilter=group;
+    state.raySel=null;
+    render({reuseRays:true});
+  }
+
+  function resetBounceFilter() {
+    state.bounceFilter='all'; reflectionDemo=false; bounceGroups=null;
+  }
+
+  function updateBounceBar(result) {
+    const bar=document.getElementById('bounceBar'), plate=document.getElementById('reflectionPlate');
+    const hasBoard=state.objects.some(o=>o.type==='louver'||o.type==='louver1');
+    const imageOnly=is3dView() && result?.lcd && state.settings.lcdView==='image';
+    const enabled=hasBoard && !isEyeView() && !imageOnly &&
+      (is3dView() || ['rays','extended'].includes(state.settings.mode));
+    if (!hasBoard) resetBounceFilter();
+    const board=state.objects[1];
+    if (reflectionDemo && state.objects.map(o=>o.type).join(',')!=='angleSource,louver,waveplate,waveplate,polarizer') {
+      reflectionDemo=false;
+    }
+    if (bar) bar.hidden=!enabled;
+    if (plate) plate.hidden=!enabled || !reflectionDemo;
+    if (!enabled) { bounceGroups=null; return; }
+    const lcdView=is3dView() ? state.settings.lcdView : 'all';
+    if (bounceGroups?.result!==result || bounceGroups.lcdView!==lcdView) {
+      const counts={all:0,zero:0,one:0,many:0,bypass:0};
+      const rows=result.rays.map(r=>{
+        if (!O.lcdRayVisible(r,lcdView)) return null;
+        const group=bounceGroup(r);
+        counts.all++; counts[group]++;
+        return group;
+      });
+      bounceGroups={result,lcdView,rows,counts};
+    }
+    if (!bar) return;
+    const {counts}=bounceGroups, active=state.bounceFilter;
+    const label={zero:'零次',one:'一次',many:'多次'};
+    for (const button of bar.querySelectorAll('[data-bounce]')) {
+      const key=button.dataset.bounce;
+      button.setAttribute('aria-pressed',String(active===key));
+      const b=button.querySelector('b');
+      if (b.textContent!==String(counts[key])) b.textContent=counts[key];
+    }
+    const info=[];
+    bar.dataset.empty=String(!counts[active]);
+    if (!counts.all) info.push(result.lcd && lcdView!=='all' ? '当前 LCD 选项没有光路，请切到全部 LCD 光线。' : '当前没有可显示的光路。');
+    else if (!counts[active]) {
+      info.push('本次采样没有'+label[active]+'反射光。');
+      if (reflectionDemo && active==='zero' && board.thickness===3 && !board.locked)
+        info.push('可点「对照 0.95 mm」查看。');
+    } else if (active!=='all') {
+      info.push('仅显示'+label[active]+'反射'+(active==='many'?'（≥2 次）':'')+' · '+counts[active]+' / '+counts.all+' 条光路');
+    }
+    if (counts.bypass) info.push(counts.bypass+' 条未进板，仅计入全部');
+    if (result.lcd && lcdView!=='all' && counts.all) info.push('已叠加 LCD 显示条件');
+    if (result.truncated) info.push('已达追迹预算');
+    const note=document.getElementById('bounceNote'), text=info.join('　');
+    if (note.textContent!==text) note.textContent=text;
+    if (plate && reflectionDemo) {
+      for (const b of plate.querySelectorAll('[data-plate]')) {
+        b.setAttribute('aria-pressed',String(Number(b.dataset.plate)===board.thickness));
+        b.disabled=!!board.locked;
+      }
+      const s=state.settings;
+      const physics=!s.polRealistic?'理想模式':board.glassPath?'现实增强 · 玻璃光路开':'现实增强 · 玻璃光路关';
+      const status=document.getElementById('reflectionStatus');
+      const line=physics+' · 单层 '+fmtNum(board.thickness)+' mm'+(board.locked?' · 已锁定':'');
+      if (status.textContent!==line) status.textContent=line;
+    }
+  }
+
+  function bindReflectionTools() {
+    for (const id of ['reflectionOpen','reflectionDemoBtn']) {
+      const b=document.getElementById(id);
+      if (b) b.onclick=()=>loadReflectionDemo();
+    }
+    const bar=document.getElementById('bounceBar');
+    if (bar) bar.onclick=e=>{
+      const b=e.target.closest('[data-bounce]');
+      if (b) setBounceFilter(b.dataset.bounce);
+    };
+    const plate=document.getElementById('reflectionPlate');
+    if (plate) plate.onclick=e=>{
+      const b=e.target.closest('[data-plate]'), o=state.objects[1];
+      if (!b || !reflectionDemo || o?.type!=='louver' || o.locked) return;
+      applyNumInput(o,'thickness',b.dataset.plate);
+      pushHistory(); setTool('select'); select(o); render();
+    };
+  }
+
   // 当前选中的光线：用 src/idx 校验重算后还是同一条发射光线
   function selectedRay() {
     const sel = state.raySel;
     if (!sel || !lastResult || !lastResult.rays) return null;
     const r = lastResult.rays[sel.index];
     if (!r) return null;
-    if (r.src !== sel.src || r.idx !== sel.idx) return null;
+    if (r.src !== sel.src || r.idx !== sel.idx || !matchesBounces(sel.index)) return null;
     return r;
   }
 
@@ -2703,7 +2832,7 @@
     let paths = 0, segments = 0;
     for (let index=0; index<lastResult.rays.length; index++) {
       const ray = lastResult.rays[index];
-      if (V && !O.lcdRayVisible(ray,settings.lcdView)) continue;
+      if (!matchesBounces(index) || (V && !O.lcdRayVisible(ray,settings.lcdView))) continue;
       const pts = V ? ray.points : rayPts(ray);
       let visible = false;
       for (let i=0; i+1<pts.length; i++) {
@@ -2746,7 +2875,7 @@
   function selectRay(index) {
     if (!lastResult || !lastResult.rays) return;
     const r = lastResult.rays[index];
-    if (!r) return;
+    if (!r || !matchesBounces(index)) return;
     state.raySel = { index, src: r.src, idx: r.idx };
     renderRayPanel();
     updateHint();
@@ -2837,6 +2966,10 @@
         box.querySelector('.lv-note').textContent=button.title;
         return;
       }
+      // 统计卡片按全板入射事件统计。查看另一组样本时将显示条件同步到该样本。
+      if (is3dView() && !O.lcdRayVisible(result.rays[i],state.settings.lcdView)) state.settings.lcdView='all';
+      if (!matchesBounces(i)) state.bounceFilter=bounceGroup(result.rays[i]);
+      updateBounceBar(result);
       setTool('rayProbe'); selectRay(i);
       const panel=document.getElementById('right');
       if (panel) panel.scrollTop=0;
@@ -3417,7 +3550,9 @@
     ctx.globalCompositeOperation = 'lighter';
     ctx.setLineDash([5, 4]);
     ctx.lineWidth = 1;
-    for (const ray of lastResult.rays) {
+    for (let i=0; i<lastResult.rays.length; i++) {
+      if (!matchesBounces(i)) continue;
+      const ray=lastResult.rays[i];
       if (O.relBrightness(ray) < cutoff) continue;
       const segs = O.raySegments(ray);
       for (let i = 0; i < segs.length; i++) {
@@ -3678,7 +3813,10 @@
     if (!V) return;
     O.resolveExpressions(state.objects, state.scope);
     state.settings.rayDensity = activeDensity();
-    if (isEyeView() && eyeUI.sync()) return;
+    if (isEyeView()) {
+      updateBounceBar(null);
+      if (eyeUI.sync()) return;
+    }
     // 相机环绕不需要重算光线：场景与参数没变就复用上一次的 3D 追踪结果
     const key = JSON.stringify([
       state.objects, state.settings.rayDensity, state.settings.mode,
@@ -3694,6 +3832,7 @@
     const res = trace3Res;
     updateLCDDock(res);
     lastResult = res;
+    updateBounceBar(res);
     updateLouverStats(res);
     updateCutoffNote();
     updateBudgetNote(res);
@@ -3704,6 +3843,7 @@
     syncPivot3();
     V.render({
       ctx, W, H, objects: state.objects, theme: T(), result: res, settings: state.settings,
+      filterRays: !!bounceGroups && state.bounceFilter!=='all',
       eye: isEyeView() ? state.settings.eye : null,
       eyeGuides: isEyeView() ? eyeUI.result?.guides[eyeUI.result.current] : null,
       preview: PANEL_TYPES.includes(state.pending?.type) ? state.pending.obj : null,
@@ -3858,7 +3998,7 @@
     ctx.restore();
   }
 
-  function render() {
+  function render(options) {
     if (state.selected?.type === 'controlFilm') document.getElementById('filmChart')?.refresh?.();
     if (!isEyeView()) eyeUI?.hide();
     if (is3dView()) { render3d(); return; }
@@ -3870,7 +4010,10 @@
     // 先解一遍公式属性，保证几何/绘制/命中看到的是同一份数值
     O.resolveExpressions(state.objects, state.scope);
     state.settings.rayDensity = activeDensity();
-    lastResult = O.trace({ objects: state.objects, settings: state.settings, scope: state.scope });
+    if (!options?.reuseRays || !lastResult) {
+      lastResult = O.trace({ objects: state.objects, settings: state.settings, scope: state.scope });
+    }
+    updateBounceBar(lastResult);
     updateCutoffNote();
     updateBudgetNote(lastResult);
     updateLouverStats(lastResult);
@@ -3977,7 +4120,9 @@
     }
 
     const st = document.getElementById('stat');
-    if (st) st.textContent = `光路 ${lastResult.rays.length}  ·  追迹 ${lastResult.rayCount} 段  ·  元件 ${state.objects.length}  ·  ${state.cam.scale.toFixed(2)}×`
+    const pathInfo=bounceGroups && state.bounceFilter!=='all' ?
+      '显示 '+bounceGroups.counts[state.bounceFilter]+' / '+lastResult.rays.length+' 条光路' : '光路 '+lastResult.rays.length;
+    if (st) st.textContent = `${pathInfo}  ·  追迹 ${lastResult.rayCount} 段  ·  元件 ${state.objects.length}  ·  ${state.cam.scale.toFixed(2)}×`
       + (autosaveNote ? `  · ${autosaveNote}` : '');
     updateHint();
   }
@@ -4871,6 +5016,7 @@
   }
 
   function bindGlobals() {
+    bindReflectionTools();
     const s = state.settings;
     document.getElementById('rayDensity').oninput = e => {
       const v = setActiveDensity(parseFloat(e.target.value));
@@ -4933,6 +5079,7 @@
     if (factor) factor.onchange = () => { s.coneFactor = Number(factor.value); state.raySel = null; render(); scheduleAutosave(); };
     const lcd = document.getElementById('lcdView');
     if (lcd) lcd.onchange = () => {
+      if (lcd.value==='image') state.bounceFilter='all';
       s.lcdView = lcd.value; state.raySel = null; renderRayPanel(); render(); scheduleAutosave();
     };
     const thSel = document.getElementById('themeSel');
@@ -5167,6 +5314,7 @@
     e.target.value = '';
   }
   function restoreView() {
+    resetBounceFilter();
     restoreSpace = null;
     eyeUI?.hide();
     trace3Res = null;
@@ -5247,7 +5395,51 @@
     return parts;
   }
 
+  // 复现双波片检偏实验。坐标保留原始精度，避免舍入移动微通道入口。
+  function loadReflectionDemo(group='all', thickness=3) {
+    const source=TYPES.angleSource.create({x:-571.7142944335938,y:328.3285278320313,
+      brightness:1,wavelength:550,polarization:'s',polAngle:0,polHand:'right',rot:142.3,spread:60,spreadH:60});
+    const board=TYPES.louver.create({p1:{x:-632.7657745237511,y:-25.95888013190563},
+      p2:{x:688.5542254762486,y:-25.95888013190563},thickness:thickness===.95 ? .95 : 3,
+      spacing:.3,azimuth:45,wallMedium:1.5,glassPath:true});
+    state.objects=[source,board,
+      TYPES.waveplate.create({p1:{x:-581.9457745237513,y:255.9711198680943},
+        p2:{x:-493.6157745237513,y:332.2011198680943},retard:90,fastAxis:45}),
+      TYPES.waveplate.create({p1:{x:-632.7657745237514,y:-50.15888013190563},
+        p2:{x:683.7142254762484,y:-50.15888013190563},retard:90,fastAxis:45}),
+      TYPES.polarizer.create({p1:{x:-635.1857745237513,y:-84.03888013190563},
+        p2:{x:739.3742254762485,y:-84.03888013190563},axis:0,extinction:1e-4})];
+    for (const o of state.objects) o.name=uniqueName(o.type);
+    Object.assign(state.settings,{mode:'rays',theme:'dark',view:'2d',observer:null,eyeActive:false,eye:null,
+      emit3d:true,coneFactor:4,lcdView:'all',rayModeDensity:.1,imageModeDensity:1,simulateColors:false,
+      polColor:true,polRealistic:true,sourceWavelengths:false,defaultWavelength:550,showGrid:true,
+      correctBrightness:false,rayExposure:0,colorMode:'default',cutoff:1e-4,maxDepth:40,maxRays:20000});
+    restoreView();
+    state.hover=null; state.drag=null; state.box=null; state.box3=null;
+    reflectionDemo=true;
+    state.bounceFilter=bounceKeys.includes(group)?group:'all';
+    state.cam={x:-37.79147825910297,y:-1.067398808663457,scale:.8264462809917357};
+    // 小窗口也要看得到原始光源、检偏片和汇聚位置。只调整初始取景。
+    const rect=canvas.parentElement?.getBoundingClientRect();
+    const w=W || rect?.width, h=H || rect?.height;
+    if (w>0 && h>0) state.cam.scale=Math.min(state.cam.scale, w/1660, h/1000);
+    applyTheme('dark',{render:false});
+    setTool('select'); select(board);
+    pushHistory(); syncGlobals(); setView('2d');
+    const right=document.getElementById('right');
+    if (right) right.scrollTop=0;
+  }
+
+  function reflectionLink() {
+    const [name,query]=window.location?.hash?.split('?') || [];
+    if (name!=='#reflection') return false;
+    const params=new URLSearchParams(query || '');
+    loadReflectionDemo(params.get('show'), Number(params.get('thickness')));
+    return true;
+  }
+
   function loadLouverDemo(single=false) {
+    resetBounceFilter();
     restoreSpace=null; eyeUI?.hide();
     const source=TYPES.angleSource.create({x:0,y:164,rot:180,spread:110,spreadH:60,polarization:'s'});
     const board=TYPES[single?'louver1':'louver'].create({p1:{x:-264,y:0},p2:{x:264,y:0},
@@ -5266,6 +5458,7 @@
   }
 
   function loadLCDDemo(eyeMode = false, legacyScan = false, polar = false) {
+    resetBounceFilter();
     const showEye = eyeMode === true && !!eyeUI;
     restoreSpace = null;
     eyeUI?.hide();
@@ -5411,6 +5604,7 @@
       // 绘制形态（测试用：直接调单个元件的绘制分支）
       drawElement, halfPlaneQuad, rayPts, glassFillOf, gratingDash,
       drawHandArrow, drawRayHandArrow, loadDemo, loadCircularDemo, loadCLCDemo, loadLCDDemo, loadLouverDemo,
+      loadReflectionDemo, setBounceFilter, bounceGroup, matchesBounces,
       get lastResult() { return lastResult; },
       // 3D：视图切换与相机
       setView, is3dView, render3d, syncViewTabs, bindViewTabs,
@@ -5436,6 +5630,7 @@
   else if (window.location?.hash === '#scan' && eyeUI?.scan) eyeUI.scan.demo();
   else if (window.location?.hash === '#eye' && eyeUI) loadLCDDemo(true);
   else if (window.location?.hash === '#polar' && eyeUI) loadLCDDemo(true,false,true);
+  else if (reflectionLink()) { /* 分享的双波片反射对比 */ }
   else if (window.location?.hash === '#louver') loadLouverDemo();
   else if (window.location?.hash === '#louver1') loadLouverDemo(true);
   else if (window.location?.hash === '#lcd') loadLCDDemo();
@@ -5445,6 +5640,7 @@
   pushHistory();
   autosaveReady = true;
   checkAutosaveOnStartup();
+  window.addEventListener('hashchange', reflectionLink);
   window.addEventListener('resize', resize);
   if (typeof ResizeObserver !== 'undefined' && canvas.parentElement) {
     // 预览面板/窗口尺寸变化时自动重排画布（避免初始 0 高度导致画面错位）

@@ -77,6 +77,46 @@
       line-height: 1.5; pointer-events: none; }
     #hint b { color: var(--accent); }
     #hint .sel { color: var(--sel); font-weight: 600; }
+    /* 反射分组只影响光路显示。工具条与操作提示共用角落，不遮住视图切换。 */
+    #rayCorner { position:absolute; top:10px; left:12px; max-width:min(62%,calc(100% - 186px)); display:flex;
+      align-items:flex-start; flex-direction:column; gap:6px; pointer-events:none; }
+    #rayCorner #hint { position:static; max-width:100%; }
+    #bounceBar, #reflectionPlate { background:var(--panel); color:var(--label); border:1px solid var(--line);
+      border-radius:9px; font-variant-numeric:tabular-nums; font-size:12px; }
+    #bounceBar { pointer-events:auto; padding:5px; max-width:100%; box-shadow:0 3px 14px #0002; }
+    #bounceBar[hidden], #reflectionPlate[hidden], .eye-on #bounceBar, .eye-on #reflectionPlate, .eye-on #reflectionOpen { display:none; }
+    .bounce-actions { display:flex; gap:3px; align-items:center; flex-wrap:wrap; }
+    .bounce-actions > span { margin:0 6px; color:var(--cat); }
+    #bounceBar button, #reflectionPlate button { font:inherit; border-radius:5px; padding:6px 9px; color:var(--label);
+      background:transparent; border:1px solid transparent; cursor:pointer; white-space:nowrap; }
+    #bounceBar button b { display:inline-block; margin-left:5px; font-weight:600; color:var(--ink); }
+    #bounceBar button:hover, #reflectionPlate button:hover { background:var(--hoverbg); border-color:var(--line); }
+    #bounceBar button[aria-pressed=true], #reflectionPlate button[aria-pressed=true] { background:var(--accent); color:white; }
+    #bounceBar button[aria-pressed=true] b { color:inherit; }
+    #bounceNote:not(:empty) { margin:6px 7px 4px; color:var(--cat); line-height:1.55; }
+    #bounceBar[data-empty=true] #bounceNote { color:var(--warn); }
+    #reflectionPlate { padding:10px; margin:8px 0; background:var(--input); }
+    #reflectionPlate strong { color:var(--ink); }
+    #reflectionStatus { display:block; font-size:11px; color:var(--cat); line-height:1.6; margin-top:6px; }
+    .plate-actions { display:flex; background:var(--chip); border-radius:6px; margin-top:8px; gap:3px; padding:3px; }
+    .plate-actions button { flex:1; }
+    #reflectionOpen, #reflectionDemoBtn { color:var(--accent); }
+    #reflectionOpen { padding:7px 4px; font-size:12px; margin-bottom:12px; }
+    @media (max-width:1160px) {
+      .bounce-actions > span { display:none; }
+      #bounceBar button { padding:5px 6px; }
+      #rayCorner { max-width:calc(100% - 180px); }
+    }
+    @media (max-width:950px) {
+      #rayCorner { top:52px; max-width:calc(100% - 24px); }
+      #bounceBar:not([hidden]) + #hint { display:none; }
+    }
+    /* 在窄屏示例页把厚度对照放在画布之后，不必先滚过元件工具栏。 */
+    @media (max-width:595px) {
+      #app:not(.eye-on):has(#reflectionPlate:not([hidden])) #right { grid-row:2; grid-column:1; }
+      #app:not(.eye-on):has(#reflectionPlate:not([hidden])) #center { height:clamp(365px,64dvh,600px); }
+      #bounceBar button { min-height:32px; }
+    }
     /* 右侧面板 */
     #right { width: 300px; background: var(--panel); border-left: 1px solid var(--line); padding: 12px; overflow-y: auto; }
     #right h3 { font-size: 13px; margin: 16px 0 8px; color: var(--muted); letter-spacing: .5px; }
@@ -237,6 +277,7 @@
         <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M1 1h6v6H1zM9 9h6v6H9z"/><path fill="currentColor" opacity=".5" d="M9 1h6v6H9zM1 9h6v6H1z"/></svg>
         621 眼位对比
       </button>
+      <button class="btn" id="reflectionOpen" type="button" title="打开双波片、正交百叶和偏振片的反射对比示例">双波片反射对比</button>
       <section id="eyeOpt"></section>
       <section id="scanOpt"></section>
       <h3>工具</h3>
@@ -248,7 +289,19 @@
       <canvas id="canvas"></canvas>
       <div id="eyePane"></div>
       <div id="scanPane"></div>
-      <div id="hint"></div>
+      <div id="rayCorner">
+        <section id="bounceBar" hidden aria-label="按百叶反射次数筛选">
+          <div class="bounce-actions" role="group" aria-label="整条光路在所有百叶上的反射总次数">
+            <span>百叶反射</span>
+            <button type="button" data-bounce="all" title="显示全部光路，包含未进入百叶的光">全部<b>0</b></button>
+            <button type="button" data-bounce="zero" title="只看进入百叶后从未撞壁的光">零次<b>0</b></button>
+            <button type="button" data-bounce="one" title="只看在百叶中总共反射一次的光">一次<b>0</b></button>
+            <button type="button" data-bounce="many" title="只看在百叶中总共反射两次及以上的光">多次<b>0</b></button>
+          </div>
+          <div id="bounceNote" role="status" aria-live="polite"></div>
+        </section>
+        <div id="hint"></div>
+      </div>
       <div id="budgetNote"></div>
       <div id="stat"></div>
       <div id="rayCount3" hidden><span id="rayStats3"></span><button id="rayMatch3" title="在全空间和 2D 中剖面发光之间切换，场景仍按三维几何追迹">对照 2D 光扇</button></div>
@@ -290,6 +343,14 @@
       </div>
       <section id="scanMeter"></section>
       <section id="eyeMeter"></section>
+      <section id="reflectionPlate" hidden>
+        <strong>双波片检偏 · 正交百叶</strong>
+        <div class="plate-actions" role="group" aria-label="仅切换百叶单层厚度">
+          <button type="button" data-plate="3" title="单层厚度恢复为原场景的 3 mm">原始 3 mm</button>
+          <button type="button" data-plate="0.95" title="仅将单层厚度改成 0.95 mm，便于比较零次反射">对照 0.95 mm</button>
+        </div>
+        <span id="reflectionStatus"></span>
+      </section>
       <h3>属性</h3>
       <div id="props"></div>
       <div id="rayPanel"></div>
@@ -367,6 +428,7 @@
       </div>
       <button class="btn" id="copyBtn">复制选中 (Ctrl+D)</button>
       <button class="btn" id="demoBtn">载入演示场景</button>
+      <button class="btn" id="reflectionDemoBtn" type="button">双波片＋正交百叶反射对比示例</button>
       <div style="display:flex;gap:6px">
         <button class="btn" id="singleLouverDemoBtn">单层百叶示例</button>
         <button class="btn" id="louverDemoBtn">正交百叶示例</button>
@@ -441,7 +503,7 @@
   </div>
 
   <script src="optics.js?v=channels2"></script>
-  <script src="view3d.js?v=channels1"></script>
+  <script src="view3d.js?v=reflection1"></script>
   <script src="eye.js?v=channels1"></script>
   <script src="scan.js?v=621"></script>
   <script src="scan-ui.js?v=channels1"></script>
@@ -450,7 +512,7 @@
   <script src="compare/presets.js"></script>
   <script src="compare/readings.js?v=channels1"></script>
   <script src="compare/compare.js"></script>
-  <script src="app.js?v=channels1"></script>
+  <script src="app.js?v=reflection1"></script>
 </body>
 
 </html>

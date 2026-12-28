@@ -3149,5 +3149,52 @@ function panelButton(text) {
   check('LCD 示例 | 返回二维仅取中剖面并收起统计', !app.lastResult.lcd && byId.lcdDock.style.display === 'none');
 }
 
+// 双波片实景与整条光路筛选。按钮切组不得重算能量、改变历史或导出残缺场景。
+{
+  app.loadReflectionDemo();
+  const [source, board, q1, q2, analyzer] = st.objects;
+  const original = app.lastResult, saved = app.serialize(), cursor = app.history.idx;
+  const visible = () => app.lastResult.rays.filter((r, i) => app.matchesBounces(i));
+  const bounces = r => r.events.flatMap(e => e.louver?.layers || []).reduce((n, l) => n + l.count, 0);
+  check('反射对比 | 原始角度光源、双波片、检偏轴', source.type === 'angleSource' && source.polarization === 's' &&
+    source.rot === 142.3 && source.spread === 60 && source.wavelength === 550 && [q1, q2].every(q =>
+      q.type === 'waveplate' && q.retard === 90 && q.fastAxis === 45) && analyzer.type === 'polarizer' && analyzer.axis === 0);
+  check('反射对比 | 默认现实增强及玻璃，保留原始单层厚度与间距', st.settings.polRealistic &&
+    board.type === 'louver' && board.glassPath && board.wallMedium === 1.5 && board.thickness === 3 && board.spacing === .3 &&
+    board.azimuth === 45 && !app.is3dView() && st.bounceFilter === 'all' && original.rays.length === 50);
+  for (const [group, expected] of [['zero', 0], ['one', 3], ['many', 47], ['all', 50]]) {
+    app.setBounceFilter(group);
+    const shown = visible();
+    check('反射对比 | 3 mm ' + group + ' 只显示对应光路', shown.length === expected &&
+      shown.every(r => group === 'all' || (group === 'many' ? bounces(r) >= 2 : bounces(r) === 1)), shown.length);
+    if (group === 'zero') check('反射对比 | 空组不能拾取隐藏光路', !app.rayHitAt({ x: 400, y: 300 }, 10000));
+  }
+  check('反射对比 | 分组仅改显示，追迹、保存和撤销栈不变', app.lastResult === original &&
+    app.serialize() === saved && app.history.idx === cursor);
+  const one = original.rays.findIndex(r => bounces(r) === 1);
+  app.setBounceFilter('one');
+  app.selectRay(one);
+  check('反射对比 | 允许探测本组', !!app.selectedRay());
+  app.setBounceFilter('many');
+  app.selectRay(one);
+  check('反射对比 | 切组后清除高亮并禁止再选隐藏光路', !app.selectedRay());
+  const event = (...counts) => ({ louver: { layers: counts.map(count => ({ count })) } });
+  const group = (...events) => app.bounceGroup({ events });
+  check('反射对比 | 绕开百叶和穿板零次分开计数', group({}) === 'bypass' && group(event(0, 0)) === 'zero');
+  check('反射对比 | 累加各层和沿途各板次数', group(event(1, 0)) === 'one' && group(event(0, 2)) === 'many' &&
+    group(event(1, 1)) === 'many' && group(event(1), {}, event(0, 1)) === 'many');
+  app.loadReflectionDemo('zero', .95);
+  check('反射对比 | 0.95 mm 对照能单独查看零次', visible().length === 6 && visible().every(r =>
+    r.events.some(e => e.louver) && bounces(r) === 0) && st.objects[1].thickness === .95);
+  const copy = JSON.parse(saved);
+  copy.objects[1].thickness = .95;
+  check('反射对比 | 两个版本只改厚度', JSON.stringify(copy) === JSON.stringify(JSON.parse(app.serialize())));
+  app.setView('3d');
+  check('反射对比 | 空间采样也只显示本组', app.is3dView() && app.lastResult.rays.length === 200 &&
+    visible().length === 8 && visible().every(r => bounces(r) === 0));
+  app.loadLouverDemo(true);
+  check('反射对比 | 切到单层示例恢复全部光路', st.bounceFilter === 'all' && visible().length === 75);
+}
+
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
 process.exit(fail ? 1 : 0);

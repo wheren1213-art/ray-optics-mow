@@ -93,6 +93,8 @@
   td:first-child { white-space:nowrap; }
   .card table th:nth-child(2), .card table td:nth-child(2) { white-space:nowrap; }
   .card table th:nth-child(3), .card table td:nth-child(3) { width:100%; }
+  #reflection table :is(th,td):not(:first-child) { width:21%; text-align:center; }
+  @media (max-width:520px) { #reflection table :is(th,td) { padding:6px 3px; font-size:12px; } }
   .mono td:first-child { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; color:var(--codeink); }
   .small { font-size:12.5px; color:var(--muted); }
 
@@ -364,6 +366,7 @@
   <thead><tr><th>按钮</th><th>作用</th></tr></thead>
   <tbody>
     <tr><td>载入演示场景</td><td>换成标准演示场景（点光源 + 理想透镜 + 平面镜 + 光栅）。会覆盖当前场景，可撤销。</td></tr>
+    <tr><td>双波片反射对比</td><td>打开<a href="#reflection">双波片与正交百叶示例</a>，按零次、一次或多次反射单独查看光路。</td></tr>
     <tr><td>清空 / 复位视图</td><td>清空所有元件（可撤销）/ 把缩放和平移恢复默认。</td></tr>
     <tr><td>保存场景 / 载入场景</td><td>导出 / 导入 JSON（含全部元件、参数、公式、名称、锁定状态，以及全局设置、视图模式与相机）。</td></tr>
     <tr><td>自动保存 / 恢复上次场景</td><td>每次改动（含撤销、重做）后 1 秒把当前场景写进<b>浏览器本地存储</b>，不产生文件。下次打开页面时右侧「场景」里会出现一行「恢复上次场景 / 重新开始」——<b>默认仍停在演示场景，不会自动覆盖</b>，由你决定要不要恢复。点「重新开始」即放弃该存档。存储被禁用或写满时状态栏会写明「自动保存不可用」，此时请用上面的「保存场景 (JSON)」。</td></tr>
@@ -804,6 +807,22 @@
     <span class="d2">闭合轮廓内的玻璃色填充（只填充不描边）。</span>
     <span class="d3">沿纵深<b>挤出</b>成柱体。</span>
   </div>
+</div>
+
+<div class="card gla" id="reflection" data-k="双波片反射对比 正交百叶 反射次数 筛选 零次 一次 多次 玻璃光路 偏振">
+  <div class="h"><span class="nm">双波片反射对比</span><span class="ic">☰</span><span class="cat">示例</span></div>
+  <p class="def">点左上方「双波片反射对比」，或<a href="./index.html#reflection" target="_blank" rel="noopener">直接打开原场景</a>。550 nm 的 S 偏振光依次经过快轴 45° 的 1/4 波片、正交百叶、另一片同向的 1/4 波片和透光轴 0° 的线偏振片。进入示例时已开启「现实增强」和「玻璃光路」，玻璃折射率为 1.5。</p>
+  <p>在画布左上角切换「全部、零次、一次、多次」。选中一组后，可以沿完整光路观察入射、反射和检偏后的变化。点右侧反射统计中的一行，还能检查其中一条光的分层记录。</p>
+  <table>
+    <thead><tr><th>单层厚度</th><th>零次</th><th>一次</th><th>多次（≥2）</th></tr></thead>
+    <tbody>
+      <tr><td>原始 3 mm</td><td>0 条</td><td><a href="./index.html#reflection?show=one" target="_blank" rel="noopener">3 条</a></td><td><a href="./index.html#reflection?show=many" target="_blank" rel="noopener">47 条</a></td></tr>
+      <tr><td>对照 0.95 mm</td><td><a href="./index.html#reflection?show=zero&amp;thickness=0.95" target="_blank" rel="noopener">6 条</a></td><td>7 条</td><td>37 条</td></tr>
+    </tbody>
+  </table>
+  <p>表格按默认 2D 光扇的 50 条入射光统计。原场景选「零次」时画布只剩元件。保持这个选择，点右侧「对照 0.95 mm」就能看到零次反射光。厚度按钮只改正交百叶的单层厚度。3D 默认还会沿纵深采样，点「对照 2D 光扇」可以复核上表。</p>
+  <p><b>如何计数</b>　把沿途各块百叶各层的反射次数相加。零次指进入百叶后一次也没碰壁，绕开百叶的光只进「全部」。1+1 和 2+0 都是多次，前者沿主像方向出射，后者恢复原方向。要比较主像和鬼像，请看板的「按出射方向分组」。</p>
+  <p>筛选只改变画布、光线拾取和导出的 PNG。右侧板统计、探测器读数、人眼和眼位扫描仍使用完整计算。保存的场景保留全部光路的设置。使用 LCD 显示选项时，先选「全部 LCD 光线」可查看全部分组。</p>
 </div>
 
 <div class="card gla" data-k="正交百叶 louver MOW 微通道 光波导 平板透镜">
